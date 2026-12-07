@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>携程租车 - 上海浦东国际机场 车型列表 (Benchmark)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #f5f7fa; color: #1f2937; }
+    header { background: #0066cc; color: #fff; padding: 10px 20px; }
+    .top-nav { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; margin-bottom: 6px; }
+    .top-nav a { color: #dbeafe; text-decoration: none; }
+    .sub-nav { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; font-weight: 500; }
+    .sub-nav a { color: #fff; text-decoration: none; }
+    .layout { display: flex; max-width: 1280px; margin: 16px auto; gap: 16px; padding: 0 16px; }
+    main { flex: 1; min-width: 0; }
+    aside { width: 220px; flex-shrink: 0; }
+    .ad-box { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; margin-bottom: 12px; font-size: 12px; }
+    .search-bar { background: #fff; border-radius: 10px; padding: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; box-shadow: 0 1px 3px rgba(0,0,0,.06); margin-bottom: 12px; }
+    .search-bar input, .search-bar button { padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; }
+    .btn-primary { background: #ff7a00; color: #fff; border-color: #ff7a00 !important; cursor: pointer; font-weight: 600; }
+    .filter-bar { background: #fff; border-radius: 8px; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .filter-btn { padding: 6px 12px; border: 1px solid #d1d5db; background: #fff; border-radius: 16px; cursor: pointer; font-size: 13px; }
+    .filter-btn.active { background: #e0f2fe; border-color: #0284c7; color: #0369a1; font-weight: 600; }
+    .car-list { display: flex; flex-direction: column; gap: 10px; }
+    .car-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .car-info { display: flex; flex-direction: column; gap: 4px; }
+    .car-title { font-size: 16px; font-weight: 600; }
+    .car-meta { font-size: 13px; color: #4b5563; display: flex; gap: 10px; flex-wrap: wrap; }
+    .car-tags { font-size: 12px; color: #059669; display: flex; gap: 6px; flex-wrap: wrap; }
+    .car-action { text-align: right; flex-shrink: 0; }
+    .car-price { font-size: 20px; font-weight: 700; color: #ea580c; margin-bottom: 6px; }
+    .book-btn { background: #ff7a00; color: #fff; border: none; border-radius: 6px; padding: 8px 18px; cursor: pointer; font-weight: 600; }
+    .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.35); align-items: center; justify-content: center; z-index: 50; }
+    .modal.open { display: flex; }
+    .modal-card { background: #fff; border-radius: 10px; padding: 16px; max-width: 680px; width: 92%; max-height: 80vh; overflow: auto; }
+    .grid-cities { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 10px; }
+    .grid-dates { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 10px; }
+    .grid-cities button, .grid-dates button { padding: 6px; border: 1px solid #e5e7eb; background: #f9fafb; border-radius: 4px; cursor: pointer; font-size: 12px; }
+    .drawer { display: none; position: fixed; top: 0; right: 0; width: 380px; height: 100vh; background: #fff; box-shadow: -4px 0 20px rgba(0,0,0,.15); padding: 20px; z-index: 60; overflow: auto; }
+    .drawer.open { display: block; }
+    footer { background: #1f2937; color: #9ca3af; padding: 20px; margin-top: 24px; font-size: 12px; }
+    .seo-links { max-width: 1280px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px 14px; }
+    .seo-links a { color: #9ca3af; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header role="banner">
+    <nav class="top-nav" id="top-nav" aria-label="主导航"></nav>
+    <nav class="sub-nav" id="sub-nav" aria-label="频道导航"></nav>
+  </header>
+
+  <div class="layout">
+    <main role="main">
+      <h1>携程租车 - 上海浦东国际机场</h1>
+      <section class="search-bar" aria-label="搜索条件">
+        <label>取车城市 <input id="city-input" type="text" value="上海浦东国际机场" aria-label="取车城市" /></label>
+        <button id="open-city-btn" type="button">切换城市</button>
+        <button id="open-date-btn" type="button">2026-12-10 10:00 至 2026-12-12 10:00</button>
+        <button id="search-btn" class="btn-primary" type="button">去选车</button>
+      </section>
+
+      <section class="filter-bar" aria-label="筛选条件">
+        <span id="result-summary">共找到 50 款车型</span>
+        <button class="filter-btn" data-filter="suv" type="button">SUV</button>
+        <button class="filter-btn" data-filter="sedan" type="button">轿车</button>
+        <button class="filter-btn" data-filter="auto" type="button">自动挡</button>
+        <button class="filter-btn" data-filter="freeCancel" type="button">免费取消</button>
+        <button class="filter-btn" data-filter="reset" type="button">重置筛选</button>
+      </section>
+
+      <div class="car-list" id="car-list"></div>
+    </main>
+
+    <aside role="complementary" aria-label="侧边广告">
+      <div class="ad-box">
+        <strong>新人首单立减 ¥80</strong>
+        <p>领取机场专享租车券，满 ¥300 可用</p>
+        <a href="#promo-new">立即领取</a>
+      </div>
+      <div class="ad-box">
+        <strong>全面保障险 7 折</strong>
+        <p>车损免赔 + 轮胎玻璃保障 + 道路救援</p>
+        <a href="#promo-ins">查看保障条款</a>
+      </div>
+      <div class="ad-box">
+        <strong>芝麻信用免押金</strong>
+        <p>650分以上免车辆押金与违章押金</p>
+        <a href="#promo-credit">授权免押</a>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 隐藏的城市选择弹窗 (50+ 城市按钮) -->
+  <div class="modal" id="city-modal" role="dialog" aria-label="选择取车城市">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>选择取车城市/机场</strong>
+        <button type="button" id="close-city-modal">关闭</button>
+      </div>
+      <div class="grid-cities" id="city-grid"></div>
+    </div>
+  </div>
+
+  <!-- 隐藏的日历弹窗 (60+ 日期格) -->
+  <div class="modal" id="date-modal" role="dialog" aria-label="选择取还车日期">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>选择取车日期 (2026年12月 - 2027年1月)</strong>
+        <button type="button" id="close-date-modal">关闭</button>
+      </div>
+      <div class="grid-dates" id="date-grid"></div>
+    </div>
+  </div>
+
+  <!-- 预订详情抽屉 -->
+  <div class="drawer" id="booking-drawer" role="dialog" aria-label="车型预订详情">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h2 id="drawer-title">车型详情</h2>
+      <button type="button" id="close-drawer">关闭</button>
+    </div>
+    <p id="drawer-meta"></p>
+    <p id="drawer-price" style="font-size:22px;color:#ea580c;font-weight:700;"></p>
+    <p id="drawer-store">取车门店：上海浦东国际机场T2航站楼P2停车楼</p>
+    <button type="button" class="btn-primary" id="confirm-order-btn" style="width:100%;padding:10px;">确认下单</button>
+    <p id="order-status" style="color:#059669;font-weight:600;"></p>
+  </div>
+
+  <footer role="contentinfo">
+    <div class="seo-links" id="seo-links"></div>
+  </footer>
+
+  <script>
+    // 1. 顶部多级导航 (34 links)
+    const topItems = ['酒店','机票','火车票','旅游','门票','攻略','租车','接送机','包车游','游轮','商旅','金融','礼品卡','会员中心','企业服务','客服中心','我的订单','下载APP'];
+    const subItems = ['国内租车','海外租车','机场取还','高铁取还','长租特惠','豪车专区','新能源租车','房车自驾','免押金租车','芝麻信用','一嗨专享','神州专享','携程自营','自驾路线','租车保险','门店查询'];
+    document.getElementById('top-nav').innerHTML = topItems.map((t, i) => `<a href="#top-${i}">${t}</a>`).join('');
+    document.getElementById('sub-nav').innerHTML = subItems.map((t, i) => `<a href="#sub-${i}">${t}</a>`).join('');
+
+    // 2. 隐藏城市弹窗 (54 cities)
+    const cities = [
+      '上海浦东国际机场','上海虹桥机场','北京首都机场','北京大兴机场','广州白云机场','深圳宝安机场',
+      '成都天府机场','成都双流机场','杭州萧山机场','重庆江北机场','西安咸阳机场','武汉天河机场',
+      '南京禄口机场','长沙黄花机场','青岛胶东机场','厦门高崎机场','昆明长水机场','三亚凤凰机场',
+      '海口美兰机场','大连周水子机场','沈阳桃仙机场','哈尔滨太平机场','郑州新郑机场','济南遥墙机场',
+      '福州长乐机场','合肥新桥机场','南昌昌北机场','南宁吴圩机场','贵阳龙洞堡机场','太原武宿机场',
+      '天津滨海机场','石家庄正定机场','乌鲁木齐地窝堡','兰州中川机场','银川河东机场','西宁曹家堡',
+      '呼和浩特白塔','长春龙嘉机场','无锡硕放机场','宁波栎社机场','温州龙湾机场','珠海金湾机场',
+      '桂林两江机场','丽江三义机场','大理荒草坝','西双版纳嘎洒','拉萨贡嘎机场','烟台蓬莱机场',
+      '威海大水泊','常州奔牛机场','泉州晋江机场','惠州平潭机场','揭阳潮汕机场','湛江吴川机场'
+    ];
+    const cityGrid = document.getElementById('city-grid');
+    cities.forEach(c => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = c;
+      b.onclick = () => {
+        document.getElementById('city-input').value = c;
+        document.querySelector('h1').textContent = '携程租车 - ' + c;
+        document.getElementById('city-modal').classList.remove('open');
+      };
+      cityGrid.appendChild(b);
+    });
+
+    // 3. 隐藏日历弹窗 (62 dates)
+    const dateGrid = document.getElementById('date-grid');
+    for (let m = 0; m < 2; m++) {
+      const monthLabel = m === 0 ? '2026-12' : '2027-01';
+      for (let d = 1; d <= 31; d++) {
+        const dd = String(d).padStart(2, '0');
+        const full = `${monthLabel}-${dd}`;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = `${m === 0 ? '12月' : '1月'}${d}日`;
+        b.dataset.date = full;
+        b.onclick = () => {
+          document.getElementById('open-date-btn').textContent = `${full} 10:00 至 ${full} 18:00`;
+          document.getElementById('date-modal').classList.remove('open');
+        };
+        dateGrid.appendChild(b);
+      }
+    }
+
+    // 4. 50 张结构化车型卡片
+    const models = [
+      ['经济型','大众朗逸','sedan','自动 5座 1.5L',189],
+      ['经济型','丰田卡罗拉','sedan','自动 5座 1.2T',205],
+      ['经济型','日产轩逸','sedan','自动 5座 1.6L',195],
+      ['舒适型','大众帕萨特','sedan','自动 5座 2.0T',279],
+      ['舒适型','丰田凯美瑞','sedan','自动 5座 2.0L',289],
+      ['SUV','丰田RAV4荣放','suv','自动 5座 2.0L',320],
+      ['SUV','本田CR-V','suv','自动 5座 1.5T',335],
+      ['SUV','大众途观L','suv','自动 5座 2.0T',358],
+      ['SUV','比亚迪宋PLUS','suv','自动 5座 混动',268],
+      ['豪华型','宝马3系','sedan','自动 5座 2.0T',499]
+    ];
+    const suppliers = ['一嗨租车 4.9分','神州租车 4.8分','携程自营 4.9分','悟空租车 4.7分','联动云 4.6分'];
+    const cars = Array.from({ length: 50 }, (_, idx) => {
+      const base = models[idx % models.length];
+      const sup = suppliers[idx % suppliers.length];
+      return {
+        id: idx + 1,
+        category: base[0],
+        name: `${base[1]} #${idx + 1}`,
+        bodyType: base[2],
+        spec: base[3],
+        supplier: sup,
+        price: base[4] + (idx % 7) * 12,
+        auto: true,
+        freeCancel: idx % 3 !== 2,
+        tags: idx % 3 !== 2 ? ['免费取消','闪租免押','满油取还'] : ['闪租免押','满油取还']
+      };
+    });
+
+    const activeFilters = new Set();
+    function renderCars() {
+      const filtered = cars.filter(c => {
+        if (activeFilters.has('suv') && c.bodyType !== 'suv') return false;
+        if (activeFilters.has('sedan') && c.bodyType !== 'sedan') return false;
+        if (activeFilters.has('auto') && !c.auto) return false;
+        if (activeFilters.has('freeCancel') && !c.freeCancel) return false;
+        return true;
+      });
+      document.getElementById('result-summary').textContent = `共找到 ${filtered.length} 款车型`;
+      const list = document.getElementById('car-list');
+      list.innerHTML = '';
+      filtered.forEach(c => {
+        const card = document.createElement('div');
+        card.className = 'car-card';
+        card.innerHTML = `
+          <div class="car-info">
+            <div class="car-title">${c.category} ${c.name}</div>
+            <div class="car-meta"><span>${c.spec}</span><span>${c.supplier}</span></div>
+            <div class="car-tags">${c.tags.map(t => `<span>${t}</span>`).join('')}</div>
+          </div>
+          <div class="car-action">
+            <div class="car-price">¥${c.price}/天</div>
+            <button type="button" class="book-btn">预订</button>
+          </div>`;
+        card.querySelector('.book-btn').onclick = () => {
+          document.getElementById('drawer-title').textContent = `${c.category} ${c.name}`;
+          document.getElementById('drawer-meta').textContent = `${c.spec} | ${c.supplier} | ${c.tags.join(' / ')}`;
+          document.getElementById('drawer-price').textContent = `¥${c.price}/天`;
+          document.getElementById('order-status').textContent = '';
+          document.getElementById('booking-drawer').classList.add('open');
+        };
+        list.appendChild(card);
+      });
+    }
+    renderCars();
+
+    // 5. 筛选/弹窗事件绑定
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+      btn.onclick = () => {
+        const key = btn.dataset.filter;
+        if (key === 'reset') {
+          activeFilters.clear();
+          document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+        } else {
+          if (activeFilters.has(key)) { activeFilters.delete(key); btn.classList.remove('active'); }
+          else { activeFilters.add(key); btn.classList.add('active'); }
+        }
+        renderCars();
+      };
+    });
+    document.getElementById('open-city-btn').onclick = () => document.getElementById('city-modal').classList.add('open');
+    document.getElementById('close-city-modal').onclick = () => document.getElementById('city-modal').classList.remove('open');
+    document.getElementById('open-date-btn').onclick = () => document.getElementById('date-modal').classList.add('open');
+    document.getElementById('close-date-modal').onclick = () => document.getElementById('date-modal').classList.remove('open');
+    document.getElementById('search-btn').onclick = () => renderCars();
+    document.getElementById('close-drawer').onclick = () => document.getElementById('booking-drawer').classList.remove('open');
+    document.getElementById('confirm-order-btn').onclick = () => {
+      document.getElementById('order-status').textContent = '已锁定车辆，订单号 CR20261210001';
+    };
+
+    // 6. 底部 SEO 链接区 (45 links)
+    const seoCities = ['上海','北京','广州','深圳','成都','杭州','重庆','西安','武汉','南京','三亚','海口','青岛','厦门','昆明','大连','沈阳','长沙','郑州','福州','济南','合肥','南昌','南宁','贵阳','太原','天津','哈尔滨','长春','无锡','宁波','温州','珠海','桂林','丽江','大理','拉萨','乌鲁木齐','兰州','银川','西宁','呼和浩特','烟台','威海','泉州'];
+    document.getElementById('seo-links').innerHTML = seoCities.map((c, i) => `<a href="#seo-${i}">${c}租车价格查询</a>`).join('');
+  </script>
+</body>
+</html>

@@ -113,85 +113,109 @@ enum BrowserTools {
 
     // MARK: browser_read_page
 
-    static let elementsJS = #"""
-    (() => {
-      const MAX = __MAX__;
-      const sel = (el) => {
-        if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
-        const parts = [];
-        for (let e = el; e && e.nodeType === 1 && parts.length < 5; e = e.parentElement) {
-          let p = e.tagName.toLowerCase();
-          if (e.id && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) { parts.unshift('#' + CSS.escape(e.id)); break; }
-          const sib = e.parentElement ? [...e.parentElement.children].filter(c => c.tagName === e.tagName) : [];
-          if (sib.length > 1) p += ':nth-of-type(' + (sib.indexOf(e) + 1) + ')';
-          parts.unshift(p);
-        }
-        return parts.join(' > ');
-      };
-      const out = [];
-      const walk = (root) => {
-        for (const el of root.querySelectorAll('a[href],button,input,select,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]')) {
-          if (out.length >= MAX) return;
-          const r = el.getBoundingClientRect();
-          const cs = getComputedStyle(el);
-          const visible = r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
-          const inViewport = r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
-          const o = { tag: el.tagName.toLowerCase(), selector: sel(el), visible: visible && inViewport };
-          if (visible && !inViewport) o.offscreen = true;
-          const text = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
-          if (text) o.text = text.slice(0, 80);
-          for (const a of ['type', 'name', 'placeholder', 'aria-label', 'href', 'accept', 'for', 'role']) {
-            const v = el.getAttribute(a); if (v) o[a] = v.slice(0, 120);
-          }
-          if ('value' in el && el.type !== 'password' && el.value) o.value = String(el.value).slice(0, 120);
-          if (el.type === 'file') o.files = [...el.files].map(f => ({ name: f.name, size: f.size, type: f.type }));
-          if (el.disabled) o.disabled = true;
-          out.push(o);
-        }
-        for (const host of root.querySelectorAll('*')) if (host.shadowRoot && out.length < MAX) walk(host.shadowRoot);
-      };
-      walk(document);
-      return out;
-    })()
-    """#
-
     static let readPage = ToolDefinition(
         name: "browser_read_page",
-        description: "Read a tab's live DOM. mode=text: visible text; mode=html: full serialized HTML (document or a CSS selector); "
-            + "mode=elements: interactive elements with CSS selectors, values and file-input state (shadow DOM included); "
-            + "mode=frames: list the page's iframes (pass one as 'frame' to read inside it, cross-origin included).",
+        description: "Read a tab's live DOM. Recommended: mode=snapshot returns a compact semantic outline with short element "
+            + "refs ([e1], [e2]...) usable directly in browser_click/type/hover/scroll/drag/upload_file. "
+            + "mode=elements: interactive elements with refs; mode=text: visible text; mode=html: serialized HTML; "
+            + "mode=frames: list iframes (pass one as 'frame' to read inside it, cross-origin included).",
         inputSchema: Schema.object([
             "tab": tabParam,
-            "mode": Schema.string("What to return.", enumValues: ["text", "html", "elements", "frames"], defaultValue: "text"),
-            "selector": Schema.string("Optional CSS selector to scope text/html to one element."),
-            "max_chars": Schema.int("Truncate text/html output.", defaultValue: 30000, min: 1000, max: 1_000_000),
-            "max_elements": Schema.int("Max elements for mode=elements.", defaultValue: 300, min: 10, max: 2000),
+            "mode": Schema.string("Output mode (snapshot recommended).", enumValues: ["snapshot", "text", "elements", "frames", "html"], defaultValue: "snapshot"),
+            "selector": Schema.string("Optional CSS selector to scope snapshot/elements/text/html to one subtree."),
+            "query": Schema.string("Optional case-insensitive substring filter on text/aria-label/placeholder/role for snapshot/elements."),
+            "scope": Schema.string("Content scope when selector is omitted: auto (prefer <main>), main (skip header/nav/footer), or all.", enumValues: ["auto", "main", "all"], defaultValue: "auto"),
+            "visible_only": Schema.bool("Exclude display:none, visibility:hidden and zero-size elements (snapshot/elements).", defaultValue: true),
+            "viewport_only": Schema.bool("Only include elements intersecting the current viewport; set false for full page (snapshot/elements).", defaultValue: true),
+            "include_urls": Schema.bool("Include href URLs in mode=snapshot (omitted by default to save tokens).", defaultValue: false),
+            "include_selectors": Schema.bool("Include CSS selector strings in mode=elements (omitted by default; use ref instead).", defaultValue: false),
+            "fold_lists": Schema.bool("For mode=snapshot: fold repeating card/list containers (>=3 similar items) into compact numbered rows with pagination.", defaultValue: true),
+            "list_limit": Schema.int("Max rows shown per folded list (mode=snapshot).", defaultValue: 10, min: 1, max: 100),
+            "list_offset": Schema.int("Pagination offset for folded lists (mode=snapshot).", defaultValue: 0, min: 0, max: 10000),
+            "diff": Schema.bool("For mode=snapshot: return only incremental changes since the last snapshot of this tab/frame.", defaultValue: false),
+            "max_chars": Schema.int("Truncate snapshot/text/html output.", defaultValue: 8000, min: 1000, max: 1_000_000),
+            "max_elements": Schema.int("Max interactive elements for mode=snapshot/elements.", defaultValue: 80, min: 10, max: 2000),
             "frame": Frames.frameParam,
         ], required: ["tab"]),
         handler: { args in
             let tab = try resolve(try args.requiredString("tab"))
-            let mode = try args.enumeration("mode", allowed: ["text", "html", "elements", "frames"], default: "text")
+            let mode = try args.enumeration("mode", allowed: ["snapshot", "text", "elements", "frames", "html"], default: "snapshot")
             let selector = try args.string("selector")
-            let maxChars = try args.int("max_chars", default: 30000, range: 1000...1_000_000)
-            let maxElements = try args.int("max_elements", default: 300, range: 10...2000)
+            let query = try args.string("query")
+            let scope = try args.enumeration("scope", allowed: ["auto", "main", "all"], default: "auto")
+            let visibleOnly = try args.bool("visible_only", default: true)
+            let viewportOnly = try args.bool("viewport_only", default: true)
+            let includeURLs = try args.bool("include_urls", default: false)
+            let includeSelectors = try args.bool("include_selectors", default: false)
+            let foldLists = try args.bool("fold_lists", default: true)
+            let listLimit = try args.int("list_limit", default: 10, range: 1...100)
+            let listOffset = try args.int("list_offset", default: 0, range: 0...10000)
+            let wantDiff = try args.bool("diff", default: false)
+            let maxChars = try args.int("max_chars", default: 8000, range: 1000...1_000_000)
+            let maxElements = try args.int("max_elements", default: 80, range: 10...2000)
             if mode == "frames" {
                 let frames = try Frames.list(pageSession: try CDPClient.shared.session(for: tab.id))
-                return ["ok": true, "tab": tabJSON(tab), "mode": "frames", "count": .int(frames.count), "frames": Frames.json(frames)]
+                return ["ok": true, "tab_id": .string(tab.id), "mode": "frames", "count": .int(frames.count), "frames": Frames.json(frames)]
             }
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
 
-            var out: [String: JSONValue] = ["ok": true, "tab": tabJSON(tab), "mode": .string(mode), "frame": ctx.json]
-            let meta = try ctx.eval("({title: document.title, url: location.href, readyState: document.readyState})")
-            out["title"] = meta["title"] ?? .null
-            out["url"] = meta["url"] ?? .null
-            out["ready_state"] = meta["readyState"] ?? .null
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "mode": .string(mode)]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
+
+            let opts = BrowserSnapshotOptions(
+                scope: scope, selector: selector, query: query,
+                visibleOnly: visibleOnly, viewportOnly: viewportOnly,
+                includeURLs: includeURLs, includeSelectors: includeSelectors,
+                foldLists: foldLists, listLimit: listLimit, listOffset: listOffset,
+                maxChars: maxChars, maxElements: maxElements
+            )
 
             switch mode {
+            case "snapshot":
+                let cap = try SnapshotDiff.captureSnapshot(tabId: tab.id, ctx: ctx, options: opts, diff: wantDiff)
+                if !cap.title.isEmpty { out["title"] = .string(cap.title) }
+                if !cap.url.isEmpty { out["url"] = .string(includeURLs ? cap.url : BrowserRefs.compactURL(cap.url)) }
+                if cap.readyState != "complete" { out["ready_state"] = .string(cap.readyState) }
+                if let d = cap.diff {
+                    out["diff_kind"] = .string(d.kind.rawValue)
+                    switch d.kind {
+                    case .full:
+                        out["snapshot"] = .string(d.text)
+                    case .diff, .unchanged:
+                        out["diff"] = .string(d.text)
+                    }
+                } else {
+                    out["snapshot"] = .string(cap.formatted.text)
+                }
+                out["element_count"] = .int(cap.formatted.elementCount)
+                if cap.formatted.truncated {
+                    out["truncated"] = true
+                    out["total_chars"] = .int(cap.formatted.totalChars)
+                }
+                if let scroll = cap.scroll, scroll != .null {
+                    out["scroll"] = scroll
+                }
             case "elements":
-                let v = try ctx.eval(elementsJS.replacingOccurrences(of: "__MAX__", with: String(maxElements)))
-                out["elements"] = v
-                out["element_count"] = .int(v.arrayValue?.count ?? 0)
+                let meta = try ctx.eval("({title: document.title, url: location.href, readyState: document.readyState})")
+                let pageTitle = meta["title"]?.stringValue ?? ""
+                let pageURL = meta["url"]?.stringValue ?? ""
+                if !pageTitle.isEmpty { out["title"] = .string(pageTitle) }
+                if !pageURL.isEmpty { out["url"] = .string(includeURLs ? pageURL : BrowserRefs.compactURL(pageURL)) }
+                if let rs = meta["readyState"]?.stringValue, rs != "complete" { out["ready_state"] = .string(rs) }
+                let raw = try ctx.eval(BrowserSnapshotJS.buildElementsJS(opts))
+                if raw["root_missing"]?.boolValue == true {
+                    throw ToolError(code: ErrorCode.elementNotFound, detail: "Selector matched nothing: \(selector ?? "(document)")")
+                }
+                let elems = raw["elements"] ?? .array([])
+                out["elements"] = elems
+                out["element_count"] = .int(elems.arrayValue?.count ?? 0)
             default:
+                let meta = try ctx.eval("({title: document.title, url: location.href, readyState: document.readyState})")
+                let pageTitle = meta["title"]?.stringValue ?? ""
+                let pageURL = meta["url"]?.stringValue ?? ""
+                if !pageTitle.isEmpty { out["title"] = .string(pageTitle) }
+                if !pageURL.isEmpty { out["url"] = .string(includeURLs ? pageURL : BrowserRefs.compactURL(pageURL)) }
+                if let rs = meta["readyState"]?.stringValue, rs != "complete" { out["ready_state"] = .string(rs) }
                 let target = selector.map { "document.querySelector(\(JSONValue.string($0).compactString()))" } ?? (mode == "html" ? "document.documentElement" : "document.body")
                 let prop = mode == "html" ? "outerHTML" : "innerText"
                 let v = try ctx.eval("(() => { const el = \(target); return el ? el.\(prop) : null })()")
@@ -267,7 +291,13 @@ enum BrowserTools {
 
     static let findInputJS = #"""
     (() => {
-      const want = __SEL__;
+      const ref = __REF__, want = __SEL__;
+      __RESOLVE_REF_HELPER__
+      if (ref) {
+        const res = resolveRef(ref);
+        if (res.status !== 'ok') return null;
+        return (res.el instanceof HTMLInputElement && res.el.type === 'file') ? res.el : null;
+      }
       const hits = [];
       const walk = (root) => {
         for (const el of root.querySelectorAll(want || 'input[type=file]')) hits.push(el);
@@ -278,6 +308,16 @@ enum BrowserTools {
     })()
     """#
 
+    static let checkRefInputJS = #"""
+    (() => {
+      const ref = __REF__;
+      __RESOLVE_REF_HELPER__
+      const res = resolveRef(ref);
+      if (res.status !== 'ok') return { status: res.status };
+      return { status: (res.el instanceof HTMLInputElement && res.el.type === 'file') ? 'ok' : 'not_file_input', tag: res.el.tagName.toLowerCase() };
+    })()
+    """#
+
     static let upload = ToolDefinition(
         name: "browser_upload_file",
         description: "Attach a local file to an <input type=file> in a tab WITHOUT opening the native file dialog "
@@ -285,6 +325,7 @@ enum BrowserTools {
         inputSchema: Schema.object([
             "tab": tabParam,
             "file_path": Schema.string("Absolute local path ('~' expanded)."),
+            "ref": BrowserRefs.refParam,
             "selector": Schema.string("CSS selector of the file input (default: first input[type=file], shadow DOM included)."),
             "frame": Frames.frameParam,
             "confirm_user_tab": BrowserActions.confirmParam,
@@ -293,14 +334,29 @@ enum BrowserTools {
             let tab = try resolve(try args.requiredString("tab"))
             try BrowserActions.guardOwned(tab, args)
             let file = try FileValidation.validate(try args.requiredString("file_path"))
+            let ref = try args.string("ref")
             let selector = try args.string("selector")
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
             let sid = ctx.session
-            let js = findInputJS.replacingOccurrences(of: "__SEL__", with: selector.map { JSONValue.string($0).compactString() } ?? "null")
+            let js = findInputJS
+                .replacingOccurrences(of: "__REF__", with: ref.map { JSONValue.string($0).compactString() } ?? "null")
+                .replacingOccurrences(of: "__SEL__", with: selector.map { JSONValue.string($0).compactString() } ?? "null")
+                .replacingOccurrences(of: "__RESOLVE_REF_HELPER__", with: BrowserRefs.resolveHelperJS)
             var evalParams: [String: JSONValue] = ["expression": .string(js), "returnByValue": false]
             if let cid = ctx.contextId { evalParams["contextId"] = .int(cid) }
             let r = try CDPClient.shared.send("Runtime.evaluate", .object(evalParams), session: sid)
             guard let objectID = r["result"]?["objectId"]?.stringValue else {
+                if let ref {
+                    let diagJS = checkRefInputJS
+                        .replacingOccurrences(of: "__REF__", with: JSONValue.string(ref).compactString())
+                        .replacingOccurrences(of: "__RESOLVE_REF_HELPER__", with: BrowserRefs.resolveHelperJS)
+                    let diag = try? ctx.eval(diagJS)
+                    let status = diag?["status"]?.stringValue
+                    if status == "not_file_input" {
+                        throw ToolError.invalid("Element ref '\(ref)' (<\(diag?["tag"]?.stringValue ?? "unknown")>) is not an <input type=file>")
+                    }
+                    throw BrowserRefs.refError(ref: ref, reason: status)
+                }
                 throw ToolError(code: ErrorCode.elementNotFound, detail: "No <input type=file> found\(selector.map { " for '\($0)'" } ?? "")")
             }
             _ = try CDPClient.shared.send("DOM.setFileInputFiles", ["files": [.string(file.path)], "objectId": .string(objectID)], session: sid)
@@ -315,8 +371,10 @@ enum BrowserTools {
                 throw ToolError(code: ErrorCode.actionFailed, detail: "Input did not report the file after setFileInputFiles",
                                 extra: ["input_files": files])
             }
-            return ["ok": true, "tab": tabJSON(tab), "frame": ctx.json, "selected_path": .string(file.path),
-                    "file_size_bytes": .int(file.sizeBytes), "input_files": files]
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "selected_path": .string(file.path),
+                                            "file_size_bytes": .int(file.sizeBytes), "input_files": files]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
+            return .object(out)
         }
     )
 }

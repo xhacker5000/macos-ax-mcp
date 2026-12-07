@@ -33,9 +33,9 @@ final class CDPClient: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var task: URLSessionWebSocketTask?
-    private var urlSession: URLSession?
+    private var transport: CDPTransport?
     private var endpoint: URL?
+    private(set) var viaKeeper = false
     private var nextID = 1
     private var pending: [Int: Pending] = [:]
     private var sessionsByTarget: [String: String] = [:]
@@ -58,7 +58,7 @@ final class CDPClient: @unchecked Sendable {
         var endTime: Double?
 
         var json: JSONValue {
-            var o: [String: JSONValue] = ["seq": .int(seq), "request_id": .string(requestID), "url": .string(String(url.prefix(500))),
+            var o: [String: JSONValue] = ["seq": .int(seq), "request_id": .string(requestID), "url": .string(NetworkFilter.compactURL(url)),
                                           "method": .string(method), "type": .string(resourceType), "finished": .bool(finished)]
             if let status { o["status"] = .int(status) }
             if let mimeType { o["mime_type"] = .string(mimeType) }
@@ -74,6 +74,7 @@ final class CDPClient: @unchecked Sendable {
     private var networkSeq = 0
     /// Tabs created by this server process (safe to navigate/close without user confirmation).
     private var ownedTargets: Set<String> = []
+    private var ownedLoaded = false
     private var dragData: [String: JSONValue] = [:]
     static let networkCap = 2000
 
@@ -110,24 +111,33 @@ final class CDPClient: @unchecked Sendable {
         if reuse { return }
 
         disconnect(reason: "reconnecting")
-        let session = URLSession(configuration: .ephemeral)
-        let t = session.webSocketTask(with: url)
-        t.maximumMessageSize = 256 << 20
+        // Default: share one long-lived, already-approved connection through the keeper process, so Chrome
+        // asks for approval once per Chrome launch instead of once per agent session.
+        let useKeeper = !KeeperClient.disabled
+        let t: CDPTransport = useKeeper ? try KeeperClient.connect() : WebSocketTransport(url: url)
         lock.lock()
-        task = t
-        urlSession = session
+        transport = t
         endpoint = url
         connected = true
+        viaKeeper = useKeeper
         lock.unlock()
-        t.resume()
-        receiveLoop(t)
-        Log.info("cdp: connecting \(url.absoluteString) (waiting for user approval in Chrome)")
+        t.start(onMessage: { [weak self] text in
+            if let value = try? JSONValue.parse(text) { self?.handle(value) }
+        }, onClose: { [weak self, weak t] reason in
+            guard let self else { return }
+            Log.info("cdp: transport closed: \(reason)")
+            self.lock.lock()
+            let current = t != nil && self.transport === t
+            self.lock.unlock()
+            if current { self.disconnect(reason: reason) }
+        })
+        Log.info("cdp: connecting \(useKeeper ? "via keeper" : url.absoluteString) (may wait for approval in Chrome)")
         do {
             _ = try rawSend("Browser.getVersion", [:], session: nil, timeout: CDPClient.approvalTimeout)
             Log.info("cdp: connected")
         } catch let e as ToolError {
             disconnect(reason: "handshake failed")
-            if e.code == ErrorCode.cdpTimeout {
+            if e.code == ErrorCode.cdpTimeout || (useKeeper && e.code == ErrorCode.cdpCommandFailed) {
                 throw ToolError(code: ErrorCode.cdpNotApproved,
                                 detail: "Chrome did not accept the debugging connection within \(Int(CDPClient.approvalTimeout))s. Click 'Allow' in Chrome's prompt and retry.")
             }
@@ -137,42 +147,17 @@ final class CDPClient: @unchecked Sendable {
 
     func disconnect(reason: String) {
         lock.lock()
-        let t = task
-        let s = urlSession
-        task = nil
-        urlSession = nil
+        let t = transport
+        transport = nil
         connected = false
         sessionsByTarget.removeAll()
         networkEnabled.removeAll()
         let waiting = pending
         pending.removeAll()
         lock.unlock()
+        SnapshotCache.shared.clearAll()
         for p in waiting.values { p.failure = "connection closed (\(reason))"; p.semaphore.signal() }
-        t?.cancel(with: .goingAway, reason: nil)
-        s?.invalidateAndCancel()
-    }
-
-    private func receiveLoop(_ t: URLSessionWebSocketTask) {
-        t.receive { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let error):
-                Log.info("cdp: receive ended: \(error.localizedDescription)")
-                self.lock.lock()
-                let current = self.task === t
-                self.lock.unlock()
-                if current { self.disconnect(reason: error.localizedDescription) }
-            case .success(let message):
-                let text: String?
-                switch message {
-                case .string(let s): text = s
-                case .data(let d): text = String(data: d, encoding: .utf8)
-                @unknown default: text = nil
-                }
-                if let text, let value = try? JSONValue.parse(text) { self.handle(value) }
-                self.receiveLoop(t)
-            }
-        }
+        t?.close()
     }
 
     private func handle(_ message: JSONValue) {
@@ -252,14 +237,17 @@ final class CDPClient: @unchecked Sendable {
             dragData[sid] = data
             lock.unlock()
         case "Target.detachedFromTarget":
+            var detachedTargets: [String] = []
             lock.lock()
             if let sid = params["sessionId"]?.stringValue {
+                detachedTargets = sessionsByTarget.filter { $0.value == sid }.map(\.key)
                 sessionsByTarget = sessionsByTarget.filter { $0.value != sid }
                 consoleBySession[sid] = nil
                 networkBySession[sid] = nil
                 networkEnabled.remove(sid)
             }
             lock.unlock()
+            for tid in detachedTargets { SnapshotCache.shared.clear(tabId: tid) }
         default:
             break
         }
@@ -301,7 +289,7 @@ final class CDPClient: @unchecked Sendable {
 
     private func rawSend(_ method: String, _ params: JSONValue, session: String?, timeout: TimeInterval) throws -> JSONValue {
         lock.lock()
-        guard let t = task, connected else {
+        guard let t = transport, connected else {
             lock.unlock()
             throw ToolError(code: ErrorCode.cdpDisconnected, detail: "Not connected to Chrome")
         }
@@ -313,12 +301,12 @@ final class CDPClient: @unchecked Sendable {
 
         var frame: [String: JSONValue] = ["id": .int(id), "method": .string(method), "params": params]
         if let session { frame["sessionId"] = .string(session) }
-        t.send(.string(JSONValue.object(frame).compactString())) { [weak self] error in
+        t.send(JSONValue.object(frame).compactString()) { [weak self] error in
             guard let error, let self else { return }
             self.lock.lock()
             let waiting = self.pending.removeValue(forKey: id)
             self.lock.unlock()
-            waiting?.failure = "send failed: \(error.localizedDescription)"
+            waiting?.failure = "send failed: \(error)"
             waiting?.semaphore.signal()
         }
         if p.semaphore.wait(timeout: .now() + timeout) == .timedOut {
@@ -396,23 +384,53 @@ final class CDPClient: @unchecked Sendable {
         return dragData.removeValue(forKey: session)
     }
 
+    /// Tabs the agent opened survive across sessions (persisted), so a later session can keep using them.
     func markOwned(_ targetID: String) {
         lock.lock()
+        loadOwnedIfNeeded()
         ownedTargets.insert(targetID)
+        saveOwned()
         lock.unlock()
     }
 
     func isOwned(_ targetID: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        loadOwnedIfNeeded()
         return ownedTargets.contains(targetID)
+    }
+
+    var ownedTabIDs: Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        loadOwnedIfNeeded()
+        return ownedTargets
+    }
+
+    // Caller holds `lock`.
+    private func loadOwnedIfNeeded() {
+        guard !ownedLoaded else { return }
+        ownedLoaded = true
+        guard let data = FileManager.default.contents(atPath: KeeperPaths.ownedTabs),
+              let ids = (try? JSONValue.parse(String(decoding: data, as: UTF8.self)))?.arrayValue else { return }
+        ownedTargets.formUnion(ids.compactMap(\.stringValue))
+    }
+
+    // Caller holds `lock`.
+    private func saveOwned() {
+        KeeperPaths.ensureDir()
+        let ids = Array(ownedTargets.suffix(500)).map { JSONValue.string($0) }
+        try? JSONValue.array(ids).compactString().write(toFile: KeeperPaths.ownedTabs, atomically: true, encoding: .utf8)
     }
 
     func forget(_ targetID: String) {
         lock.lock()
+        loadOwnedIfNeeded()
         ownedTargets.remove(targetID)
+        saveOwned()
         sessionsByTarget[targetID] = nil
         lock.unlock()
+        SnapshotCache.shared.clear(tabId: targetID)
     }
 
     /// Evaluates JS in the page and returns the by-value result.

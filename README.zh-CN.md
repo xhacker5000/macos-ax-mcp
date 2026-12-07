@@ -29,23 +29,33 @@ Accessibility 只是手段，目标很简单：我跟 agent 说帮我看看这�
 | 工具 | 作用 |
 |---|---|
 | `browser_list_tabs` | 所有窗口、所有用户配置的标签页，标出你前台正在看的那个 |
-| `browser_read_page` | 纯文本、完整 HTML、可交互元素清单（带 CSS 选择器、输入框的值、文件框状态、是否在屏幕外，支持 shadow DOM），或 `frames` 列出页面里的 iframe |
+| `browser_read_page` | 默认 `snapshot`（紧凑语义大纲 + 短引用 `[e1]`，视口/可见性过滤、`scope`/`query`、重复卡片自动表格化分页 `fold_lists`/`list_limit`/`list_offset`、增量 `diff=true`），以及 `elements`（带 `ref`、`selector`/`query`）、`text`、`html`、`frames` |
 | `browser_console` | console 输出、未捕获异常、浏览器日志。连接之前打的日志也能拿回来，Chrome 会把缓存重放一遍；扩展的噪音默认过滤 |
-| `browser_network` | 请求的状态码、类型、大小、耗时、失败原因，能取任意响应体 |
+| `browser_network` | 请求的状态码、类型、大小、耗时、失败原因；默认仅返回 `XHR`/`Fetch`/`Document`（静态资源可传 `include_static=true` 或 `resource_types`）；取响应体支持本地 JSON `extract` 裁剪（如 `data.cars[0:10].{name,price}`） |
 | `browser_screenshot` | 可视区、整页或单个元素，存成 PNG 或 JPEG |
 | `browser_eval` | 执行 JS，自动等 Promise |
 | `browser_wait_for` | 等元素出现或消失、等文字、等网址变化、等 JS 条件成立，不用写死等待时间 |
 | `browser_open_tab` / `browser_close_tab` | agent 自己的标签页，默认独立窗口，不抢键盘焦点 |
 | `browser_navigate` | 打开网址、后退、前进、刷新，等加载完成 |
-| `browser_click` | 可信鼠标事件（`isTrusted=true`），先滚到可见，被遮挡就拒绝 |
-| `browser_type` | 用 `Input.insertText` 输入，任何语言，输入法安全，可先清空、可输完回车 |
-| `browser_key` | 回车、Tab、方向键，`cmd+a` `cmd+c` `cmd+v` `cmd+x` `cmd+z` 映射成真正的编辑命令 |
-| `browser_scroll` | 上下滚、到顶到底、把元素滚到可见，任何可滚动区域都行；无限滚动加载不出新内容时自动停 |
-| `browser_hover` | 真实鼠标移动，能打开悬停菜单和提示框 |
-| `browser_drag` | 网页原生拖放（看板、拖拽上传区）和按住拖动（滑块、排序列表、画布）都支持 |
-| `browser_upload_file` | 把本地文件挂到 `<input type=file>`，不弹文件选择框。50 MB 用时 0.04 秒，几 GB 也没问题 |
+| `browser_click` | 可信鼠标事件（`isTrusted=true`），支持短 `ref`/CSS 选择器/坐标，先滚到可见，被遮挡就拒绝，默认自动附带增量 DOM diff（`return_diff=true`） |
+| `browser_type` | 用 `Input.insertText` 输入（支持 `ref`/选择器），任何语言，输入法安全，可先清空/回车，默认自动附带 diff（`return_diff=true`） |
+| `browser_key` | 回车、Tab、方向键，`cmd+a` `cmd+c` `cmd+v` `cmd+x` `cmd+z` 映射成真正的编辑命令；默认自动附带 diff（`return_diff=true`） |
+| `browser_scroll` | 上下滚、到顶到底、把元素滚到可见（支持 `ref`/选择器）；无限滚动加载不出新内容时自动停；默认自动附带 diff（`return_diff=true`） |
+| `browser_hover` | 真实鼠标移动（支持 `ref`/选择器/坐标），打开悬停菜单和提示框；默认自动附带 diff（`return_diff=true`） |
+| `browser_drag` | 网页原生拖放和按住拖动，支持 `from_ref`/`to_ref`、选择器或坐标 |
+| `browser_upload_file` | 把本地文件挂到 `<input type=file>`（支持 `ref`/选择器），不弹文件选择框。50 MB 用时 0.04 秒，几 GB 也没问题 |
+| `browser_batch` | 一次下发 1..30 步确定性操作（`click`/`type`/`key`/`scroll`/`hover`/`wait`/`navigate`），任一步失败立刻中止并附带恢复用紧凑 `snapshot` |
 
-指定标签页可以用 id、标题或网址的片段，或者 `active`，表示 Chrome 前台窗口里正在显示的那页（通过 Accessibility 识别）。读取、执行 JS、点击、输入、悬停、拖拽、滚动、等待、上传都可以加 `frame` 参数，直接在 iframe 里操作，**跨域 iframe 也行**，坐标会自动换算到整页。
+指定标签页可以用 id、标题或网址的片段，或者 `active`，表示 Chrome 前台窗口里正在显示的那页（通过 Accessibility 识别）。读取、执行 JS、点击、输入、悬停、拖拽、滚动、等待、批量宏、上传都可以加 `frame` 参数，直接在 iframe 里操作，**跨域 iframe 也行**，坐标会自动换算到整页。
+
+### 极致低 Token 浏览器自动化
+
+复杂列表/OTA 页面（多级导航、隐藏弹窗、50+ 重复卡片）如果每轮都吐完整 DOM JSON，很容易烧掉上百万 Token。`macos-ax-mcp` 在协议与执行层做了端到端压缩：
+
+- **紧凑语义快照 + 短引用 `ref`**：`browser_read_page(mode="snapshot")` 输出极简缩进大纲与短引用（`[e1]`、`[e2]`），默认过滤不可见/视口外元素，支持 `scope`/`query` 以及重复卡片自动折叠分页（`fold_lists`、`list_limit`、`list_offset`）。
+- **增量 DOM Diff**：`browser_read_page(diff=true)` 与动作工具（默认 `return_diff=true`）在短暂 DOM 静默后自动只返回变更行（`+`/`-`/`~`）或 `(unchanged)`，告别“一动作一全量读取”。
+- **批量宏与 API 直取**：`browser_batch` 一次完成多步确定性操作；`browser_network(body_for_request_id, extract=...)` 直接按路径/字段投影裁剪 JSON，无需把 200 KB 原始响应塞进上下文。
+- **实测基准（`TokenBenchmarkTests` 10 步 50 车型租车流程）**：首屏单次观测 **47,035 → 853 字符（55x）**；多轮累计上下文 **约 168 万 → 3.8 千 Token（>400x）**。
 
 ### macOS 原生（Accessibility 和 CGEvent）
 
@@ -97,12 +107,12 @@ claude mcp add -s user macos-ax -- ~/.local/bin/macos-ax-mcp
 macos-ax-mcp --cli check-health
 macos-ax-mcp --cli list-tools
 macos-ax-mcp --cli call browser_list_tabs
-macos-ax-mcp --cli call browser_read_page '{"tab":"active","mode":"elements"}'
+macos-ax-mcp --cli call browser_read_page '{"tab":"active","mode":"snapshot"}'
 ```
 
 ## 代价和限制
 
-- Chrome 每个新的调试连接都要你点一次允许。MCP 模式下 server 只保持一个连接，所以每个 agent 会话点一次（命令行模式每跑一次都要点）。连接期间 Chrome 顶部会显示正受到自动测试软件控制。
+- Chrome 每个新的调试连接都要你点一次允许，所以工具只建一条，一直用下去。第一次调用浏览器工具时，会在后台拉起一个常驻小进程（keeper），握住这条已经允许的连接，之后所有 agent 会话和命令行调用都共用它：Chrome 每启动一次只点一次，不是每个会话点一次。agent 自己开过的标签页跨会话也记得。Chrome 退出时 keeper 跟着退出。它只在 `~/Library/Application Support/macos-ax-mcp/` 下的本地 socket 上监听（权限 0600，并核对对方进程的用户），只有你自己的账户能用。`macos-ax-mcp --cli keeper-status` 和 `keeper-stop` 可以查看和停止它，设环境变量 `MACOS_AX_MCP_CDP_DIRECT=1` 可以关掉这个机制。连接期间 Chrome 顶部会显示正受到自动测试软件控制。
 - 调试开关权限很大。开着的时候，本机任何程序都能申请控制你的浏览器，只是每次都要你点允许。不用的时候关掉。
 - 隐藏的后台标签页不响应输入。Chrome 不处理隐藏标签页的鼠标和键盘事件，所以 `browser_open_tab` 默认开独立窗口；对隐藏标签页点击会立刻返回 `ERR_TAB_HIDDEN`。读取、截图、network 在哪都能用。
 - 只在本机。它跑在你的 MCP 客户端所在的机器上，不是云服务。
@@ -111,8 +121,9 @@ macos-ax-mcp --cli call browser_read_page '{"tab":"active","mode":"elements"}'
 ## 开发
 
 ```bash
-swift build && swift test          # 25 个测试：真实管道上的协议帧、剪贴板往返、裁剪、参数校验
-open scripts/e2e_file_upload_test.html   # 手动上传测试页，显示文件名、MIME、精确字节数
+swift build && swift test          # 50 个测试：协议帧、剪贴板、裁剪、快照/Diff/批量宏/网络提取/Token 基准
+open scripts/e2e_file_upload_test.html      # 手动上传测试页，显示文件名、MIME、精确字节数
+open scripts/e2e_car_rental_benchmark.html  # 50 车型 OTA 租车基准测试页（弹窗、筛选、预订抽屉）
 ```
 
 需要 Swift 5.9 以上、macOS 14 以上。MIT 协议。

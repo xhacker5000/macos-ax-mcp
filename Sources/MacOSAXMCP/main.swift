@@ -16,6 +16,8 @@ enum EntryPoint {
       handle-dialog --file PATH [--app NAME] [--timeout-ms N] [--no-restore-focus]
       list-tools
       call          TOOL_NAME ['{"json":"arguments"}']
+      keeper-status                                  Is the shared Chrome connection (keeper) running?
+      keeper-stop                                    Stop it (next browser call reconnects and Chrome asks again)
 
     OPTIONS:
       --verbose     Mirror diagnostics to stderr (always appended to /tmp/macos-ax-mcp.log)
@@ -28,6 +30,7 @@ enum EntryPoint {
         if args.contains("--version") { print(ServerInfo.version); return 0 }
         if args.contains("--help") || args.contains("-h") { print(usage); return 0 }
 
+        if args.contains("--cdp-keeper") { return CDPKeeper.run() }
         if let i = args.firstIndex(of: "--cli") {
             args.remove(at: i)
             return CLI.run(args)
@@ -75,6 +78,17 @@ enum CLI {
                 arguments = try options(rest, strings: ["--file": "file_path", "--app": "app_name"],
                                         ints: ["--timeout-ms": "timeout_ms"],
                                         flags: ["--no-restore-focus": ("restore_focus", false)])
+            case "keeper-status":
+                let pid = KeeperClient.keeperPid()
+                let o: JSONValue = ["running": .bool(pid != nil), "pid": pid.map { .int(Int($0)) } ?? .null,
+                                    "socket": .string(KeeperPaths.socket), "direct_mode": .bool(KeeperClient.disabled)]
+                print(o.prettyString())
+                return 0
+            case "keeper-stop":
+                guard let pid = KeeperClient.keeperPid() else { print(JSONValue.object(["stopped": false, "reason": "not running"]).prettyString()); return 0 }
+                kill(pid, SIGTERM)
+                print(JSONValue.object(["stopped": true, "pid": .int(Int(pid))]).prettyString())
+                return 0
             case "list-tools":
                 print(JSONValue.object(["tools": registry.listJSON()]).prettyString())
                 return 0

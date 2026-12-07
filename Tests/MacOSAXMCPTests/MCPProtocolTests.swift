@@ -42,7 +42,7 @@ final class MCPProtocolTests: XCTestCase {
                        ["os_check_health", "os_list_windows", "os_handle_file_dialog", "os_ax_snapshot", "os_ax_interact",
                         "browser_list_tabs", "browser_read_page", "browser_console", "browser_eval", "browser_upload_file",
                         "browser_open_tab", "browser_close_tab", "browser_navigate", "browser_click", "browser_type",
-                        "browser_key", "browser_screenshot", "browser_network",
+                        "browser_key", "browser_screenshot", "browser_network", "browser_batch",
                         "browser_scroll", "browser_wait_for", "browser_hover", "browser_drag"])
         for t in tools {
             XCTAssertEqual(t["inputSchema"]?["type"]?.stringValue, "object")

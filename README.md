@@ -32,23 +32,33 @@ agent ──MCP stdio──▶ macos-ax-mcp ──CDP─────────
 | Tool | What you get |
 |---|---|
 | `browser_list_tabs` | All tabs across all windows and profiles; flags the one shown in the front window |
-| `browser_read_page` | `text`, full `html`, `elements` (interactive elements with CSS selectors, values, file-input state, off-screen detection, shadow DOM), or `frames` (the page's iframes) |
+| `browser_read_page` | `snapshot` (default: compact semantic outline with short refs `[e1]`, viewport/visibility filtering, `scope`, `query`, auto-folded paginated lists `fold_lists`/`list_limit`/`list_offset`, and incremental `diff=true`), `elements` (with refs, `selector`/`query`), `text`, `html`, or `frames` |
 | `browser_console` | console calls, uncaught exceptions, browser log entries; **includes messages logged before the agent connected** (Chrome's buffer is replayed); extension noise filtered by default |
-| `browser_network` | requests with status, type, size, duration, failure reason; fetch any response body |
+| `browser_network` | requests with status, type, size, duration, failure reason; defaults to `XHR`/`Fetch`/`Document` (`include_static=true` or `resource_types` for assets); fetch any response body with local JSON `extract` (e.g. `data.cars[0:10].{name,price}`) |
 | `browser_screenshot` | viewport, full page or one element, saved as PNG/JPEG |
 | `browser_eval` | evaluate JS, promises awaited |
 | `browser_wait_for` | wait for an element to appear / disappear, text, a URL, or a JS condition (instead of fixed sleeps) |
 | `browser_open_tab` / `browser_close_tab` | the agent's own tabs (own window by default, does not steal keyboard focus) |
 | `browser_navigate` | URL, back, forward, reload; waits for load |
-| `browser_click` | trusted mouse events (`isTrusted=true`), scrolls into view, refuses covered elements |
-| `browser_type` | `Input.insertText`: any language, IME-safe, optional clear and Enter |
-| `browser_key` | Enter, Tab, arrows, `cmd+a` / `c` / `v` / `x` / `z` mapped to real editing commands |
-| `browser_scroll` | up / down / top / bottom / into view, inside any scrollable element; infinite scroll with automatic stop when no more content loads |
-| `browser_hover` | real mouse move, opens hover menus and tooltips |
-| `browser_drag` | HTML5 drag-and-drop (kanban, drop zones) and pointer dragging (sliders, sortable lists, canvas) |
-| `browser_upload_file` | attach a local file to `<input type=file>` **without opening the file dialog**; 50 MB in 0.04 s, multi-GB fine |
+| `browser_click` | trusted mouse events (`isTrusted=true`) via short `ref`, CSS selector, or coordinates; scrolls into view, refuses covered elements, auto-returns incremental DOM diff (`return_diff=true`) |
+| `browser_type` | `Input.insertText` via `ref`/selector: any language, IME-safe, optional clear and Enter, auto-returns diff (`return_diff=true`) |
+| `browser_key` | Enter, Tab, arrows, `cmd+a` / `c` / `v` / `x` / `z` mapped to real editing commands; auto-returns diff (`return_diff=true`) |
+| `browser_scroll` | up / down / top / bottom / into view (`ref`/selector); infinite scroll with automatic stop; auto-returns diff (`return_diff=true`) |
+| `browser_hover` | real mouse move via `ref`/selector/coordinates, opens hover menus and tooltips; auto-returns diff (`return_diff=true`) |
+| `browser_drag` | HTML5 drag-and-drop and pointer dragging via `from_ref`/`to_ref`, selectors, or coordinates |
+| `browser_upload_file` | attach a local file to `<input type=file>` (`ref`/selector) **without opening the file dialog**; 50 MB in 0.04 s, multi-GB fine |
+| `browser_batch` | chain 1..30 deterministic actions (`click`/`type`/`key`/`scroll`/`hover`/`wait`/`navigate`) in one round-trip; aborts on first error with a recovery `snapshot` |
 
-Tabs are addressed by id, by a title/URL substring, or `active` (the tab in Chrome's front window, resolved via Accessibility). Reading, eval, click, type, hover, drag, scroll, wait and upload all take an optional `frame` to work inside an iframe, **cross-origin iframes included**; coordinates are mapped to the page automatically.
+Tabs are addressed by id, by a title/URL substring, or `active` (the tab in Chrome's front window, resolved via Accessibility). Reading, eval, click, type, hover, drag, scroll, wait, batch and upload all take an optional `frame` to work inside an iframe, **cross-origin iframes included**; coordinates are mapped to the page automatically.
+
+### Token-efficient browser automation
+
+Heavy list/OTA pages (nav bars, hidden modals, 50+ repeating cards) easily burn hundreds of thousands of tokens when dumped as raw DOM JSON on every turn. `macos-ax-mcp` compresses this end-to-end:
+
+- **Compact semantic snapshot + short refs:** `browser_read_page(mode="snapshot")` returns a lean indented outline with ephemeral refs (`[e1]`, `[e2]`), viewport/visibility filtering, `scope` (`auto`/`main`/`all`), `query` search, and automatic pagination for repeating cards (`fold_lists`, `list_limit`, `list_offset`).
+- **Incremental DOM diff:** `browser_read_page(diff=true)` and action tools (`return_diff=true` by default) wait briefly for DOM settle and return only changed lines (`+`/`-`/`~`) or `(unchanged)` instead of re-sending the whole page.
+- **Multi-step batching & API extraction:** `browser_batch` collapses deterministic sequences into one round-trip, and `browser_network(body_for_request_id, extract=...)` projects structured JSON directly without dumping 200 KB raw responses.
+- **Measured benchmark (`TokenBenchmarkTests` on a 10-step, 50-card rental workflow):** first observation **47,035 → 853 chars (55x)**; cumulative multi-turn context **~1.68M → ~3.8k est. tokens (>400x)**.
 
 ### Native macOS (Accessibility + CGEvent)
 
@@ -100,12 +110,12 @@ Generic MCP config:
 macos-ax-mcp --cli check-health
 macos-ax-mcp --cli list-tools
 macos-ax-mcp --cli call browser_list_tabs
-macos-ax-mcp --cli call browser_read_page '{"tab":"active","mode":"elements"}'
+macos-ax-mcp --cli call browser_read_page '{"tab":"active","mode":"snapshot"}'
 ```
 
 ## Honest trade-offs
 
-- **Chrome asks you to approve every new debugging connection.** In MCP mode the server keeps one connection, so it is one click per agent session (each `--cli` run asks again). While connected, Chrome shows the "controlled by automated test software" bar.
+- **Chrome asks you to approve a new debugging connection, so the tool keeps one.** The first browser call starts a small background *keeper* that holds the approved connection and shares it with every later agent session and `--cli` run: **one click per Chrome launch**, not per session. Tabs the agent opened are remembered across sessions. The keeper exits when Chrome quits. It listens on a Unix socket in `~/Library/Application Support/macos-ax-mcp/` (mode 0600, peer uid checked), so only your own user account can use it; `macos-ax-mcp --cli keeper-status` / `keeper-stop` inspect or stop it, and `MACOS_AX_MCP_CDP_DIRECT=1` disables it. While connected, Chrome shows the "controlled by automated test software" bar.
 - **The debugging switch is powerful.** While it is on, any local app can *request* control of your browser; each request still needs your click. Turn it off when you don't need it.
 - **Hidden background tabs ignore input.** Chrome does not process mouse/key events for hidden tabs, so `browser_open_tab` uses its own window by default; clicks on hidden tabs fail fast with `ERR_TAB_HIDDEN`. Reading, screenshots and network work everywhere.
 - **Local only.** It runs where your MCP client runs; it is not a cloud service.
@@ -114,8 +124,9 @@ macos-ax-mcp --cli call browser_read_page '{"tab":"active","mode":"elements"}'
 ## Development
 
 ```bash
-swift build && swift test          # 25 tests: protocol framing over real pipes, clipboard round-trip, pruning, validation
-open scripts/e2e_file_upload_test.html   # manual upload harness (shows name / MIME / exact byte size)
+swift build && swift test          # 50 tests: protocol framing, clipboard, pruning, snapshot/diff/batch/network/benchmark
+open scripts/e2e_file_upload_test.html      # manual upload harness (shows name / MIME / exact byte size)
+open scripts/e2e_car_rental_benchmark.html  # 50-card OTA rental benchmark page (modals, filters, booking drawer)
 ```
 
 Requires Swift 5.9+, macOS 14+. MIT licensed.

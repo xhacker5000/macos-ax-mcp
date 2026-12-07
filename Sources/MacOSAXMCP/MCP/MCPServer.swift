@@ -6,10 +6,15 @@ enum ServerInfo {
     static let supportedProtocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
     static let fallbackProtocolVersion = "2025-03-26"
     static let instructions = """
-    OS-boundary execution layer for macOS. Use os_handle_file_dialog to complete an already-open native \
-    file chooser (NSOpenPanel) with an absolute path (IME-safe, any file size). Use os_ax_snapshot + \
-    os_ax_interact for native AppKit UI (sheets, dialogs, toolbars). Browser web content is out of scope: \
-    use the browser extension for DOM work. Run os_check_health first if calls fail with ERR_TCC_UNTRUSTED.
+    macOS Accessibility + Chrome CDP automation server.
+    Browser workflow: use browser_read_page(mode="snapshot") first to get a compact semantic outline \
+    with short refs ([e1], [e2]...) and auto-folded paginated lists (use list_offset to page), then \
+    pass ref to browser_click/type/hover/scroll/drag/upload_file (actions auto-return incremental DOM \
+    diff via return_diff=true). Use browser_batch to chain deterministic multi-step sequences in one \
+    call, and browser_network(body_for_request_id, extract=...) to extract structured API JSON directly. \
+    Avoid mode="html" or full mode="text" unless needed; narrow reads with query, selector, scope, or diff=true.
+    Native macOS UI: use os_handle_file_dialog for open NSOpenPanel file choosers, and os_ax_snapshot + \
+    os_ax_interact for native dialogs/sheets/toolbars. Run os_check_health first on ERR_TCC_UNTRUSTED.
     """
 }
 

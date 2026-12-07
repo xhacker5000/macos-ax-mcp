@@ -124,11 +124,18 @@ enum BrowserExplore {
 
     static let scrollJS = #"""
     (() => {
-      const sel = __SEL__, dir = __DIR__, amount = __AMOUNT__;
-      const find = (root) => { const h = root.querySelector(sel); if (h) return h;
-        for (const x of root.querySelectorAll('*')) if (x.shadowRoot) { const y = find(x.shadowRoot); if (y) return y; } return null; };
-      let el = sel ? find(document) : null;
-      if (sel && !el) return { found: false };
+      const ref = __REF__, sel = __SEL__, dir = __DIR__, amount = __AMOUNT__;
+      __RESOLVE_REF_HELPER__
+      __FIND_SEL_HELPER__
+      let el = null;
+      if (ref) {
+        const res = resolveRef(ref);
+        if (res.status !== 'ok') return { found: false, reason: res.status };
+        el = res.el;
+      } else if (sel) {
+        el = findSelector(document, sel);
+      }
+      if ((ref || sel) && !el) return { found: false, reason: 'missing' };
       if (dir === 'into_view') {
         el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
         const r = el.getBoundingClientRect();
@@ -153,24 +160,33 @@ enum BrowserExplore {
     """#
 
     static let metricsJS = #"""
-    (() => { const sel = __SEL__; const el = sel ? document.querySelector(sel) : null;
+    (() => {
+      const ref = __REF__, sel = __SEL__;
+      __RESOLVE_REF_HELPER__
+      __FIND_SEL_HELPER__
+      let el = null;
+      if (ref) { const res = resolveRef(ref); if (res.status === 'ok') el = res.el; }
+      else if (sel) { el = findSelector(document, sel); }
       const box = el || document.scrollingElement || document.documentElement;
       const vh = el ? box.clientHeight : innerHeight;
-      return { top: Math.round(box.scrollTop), height: box.scrollHeight, at_bottom: box.scrollTop + vh >= box.scrollHeight - 2 }; })()
+      return { top: Math.round(box.scrollTop), height: box.scrollHeight, at_bottom: box.scrollTop + vh >= box.scrollHeight - 2 };
+    })()
     """#
 
     static let scroll = ToolDefinition(
         name: "browser_scroll",
-        description: "Scroll a tab (or a scrollable element / iframe): up, down, left, right, top, bottom, or into_view for a selector. "
+        description: "Scroll a tab (or a scrollable element / iframe): up, down, left, right, top, bottom, or into_view for a ref/selector. "
             + "For infinite scroll pass times>1: it scrolls, waits for new content, and stops early once the bottom is reached "
             + "and the page stops growing. Works on hidden tabs too. Reports scroll position and how much content was loaded.",
         inputSchema: Schema.object([
             "tab": BrowserTools.tabParam,
             "direction": Schema.string("Where to scroll.", enumValues: ["down", "up", "left", "right", "top", "bottom", "into_view"], defaultValue: "down"),
+            "ref": BrowserRefs.refParam,
             "selector": Schema.string("Scrollable container to scroll, or the element to bring into view (direction=into_view)."),
             "amount": Schema.int("Pixels per step (0 = about one viewport).", defaultValue: 0, min: 0, max: 100_000),
             "times": Schema.int("Repeat count, for infinite scroll.", defaultValue: 1, min: 1, max: 100),
             "wait_ms": Schema.int("Wait after each step for lazy content.", defaultValue: 600, min: 0, max: 10_000),
+            "return_diff": BrowserActions.returnDiffParam,
             "frame": Frames.frameParam,
             "confirm_user_tab": BrowserActions.confirmParam,
         ], required: ["tab"]),
@@ -178,17 +194,30 @@ enum BrowserExplore {
             let tab = try BrowserTools.resolve(try args.requiredString("tab"))
             try BrowserActions.guardOwned(tab, args)
             let direction = try args.enumeration("direction", allowed: ["down", "up", "left", "right", "top", "bottom", "into_view"], default: "down")
+            let ref = try args.string("ref")
             let selector = try args.string("selector")
-            if direction == "into_view" && selector == nil { throw ToolError.invalid("direction=into_view needs 'selector'") }
+            if direction == "into_view" && ref == nil && selector == nil {
+                throw ToolError.invalid("direction=into_view needs 'ref' or 'selector'")
+            }
             let amount = try args.int("amount", default: 0, range: 0...100_000)
             let times = direction == "into_view" ? 1 : try args.int("times", default: 1, range: 1...100)
             let waitMs = try args.int("wait_ms", default: 600, range: 0...10_000)
+            let returnDiff = try args.bool("return_diff", default: true)
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
+            let refJS = ref.map { JSONValue.string($0).compactString() } ?? "null"
             let selJS = selector.map { JSONValue.string($0).compactString() } ?? "null"
-            let js = scrollJS.replacingOccurrences(of: "__SEL__", with: selJS)
+            let js = scrollJS
+                .replacingOccurrences(of: "__REF__", with: refJS)
+                .replacingOccurrences(of: "__SEL__", with: selJS)
                 .replacingOccurrences(of: "__DIR__", with: JSONValue.string(direction).compactString())
                 .replacingOccurrences(of: "__AMOUNT__", with: String(amount))
-            let metrics = metricsJS.replacingOccurrences(of: "__SEL__", with: selJS)
+                .replacingOccurrences(of: "__RESOLVE_REF_HELPER__", with: BrowserRefs.resolveHelperJS)
+                .replacingOccurrences(of: "__FIND_SEL_HELPER__", with: BrowserRefs.findSelectorHelperJS)
+            let metrics = metricsJS
+                .replacingOccurrences(of: "__REF__", with: refJS)
+                .replacingOccurrences(of: "__SEL__", with: selJS)
+                .replacingOccurrences(of: "__RESOLVE_REF_HELPER__", with: BrowserRefs.resolveHelperJS)
+                .replacingOccurrences(of: "__FIND_SEL_HELPER__", with: BrowserRefs.findSelectorHelperJS)
 
             let startHeight = CDPClient.number(try ctx.eval(metrics)["height"]) ?? 0
             var steps = 0
@@ -198,6 +227,9 @@ enum BrowserExplore {
             while steps < times {
                 let r = try ctx.eval(js)
                 guard r["found"]?.boolValue == true else {
+                    if let ref {
+                        throw BrowserRefs.refError(ref: ref, reason: r["reason"]?.stringValue)
+                    }
                     throw ToolError(code: ErrorCode.elementNotFound, detail: "No element matches '\(selector ?? "")'")
                 }
                 steps += 1
@@ -213,8 +245,8 @@ enum BrowserExplore {
                     if stalls >= 2 { break }
                 }
             }
-            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "direction": .string(direction),
-                                            "steps": .int(steps), "frame": ctx.json]
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "direction": .string(direction), "steps": .int(steps)]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
             if direction == "into_view" {
                 out["element_top"] = last["top"] ?? .null
             } else {
@@ -222,7 +254,12 @@ enum BrowserExplore {
                 out["at_bottom"] = last["at_bottom"] ?? .null
                 out["page_height_before"] = .int(Int(startHeight))
                 out["page_height_after"] = .int(Int(lastHeight))
-                out["content_loaded_px"] = .int(Int(lastHeight - startHeight))
+                if Int(lastHeight - startHeight) != 0 {
+                    out["content_loaded_px"] = .int(Int(lastHeight - startHeight))
+                }
+            }
+            if returnDiff {
+                SnapshotDiff.attachActionDiff(to: &out, tabId: tab.id, ctx: ctx)
             }
             return .object(out)
         }
@@ -304,26 +341,34 @@ enum BrowserExplore {
 
     static let hover = ToolDefinition(
         name: "browser_hover",
-        description: "Move the mouse over an element (or coordinates) with a real CDP mouse event, e.g. to open hover menus or "
-            + "tooltips. Then use browser_read_page / browser_wait_for to see what appeared.",
+        description: "Move the mouse over an element (short ref, CSS selector, or coordinates) with a real CDP mouse event, "
+            + "e.g. to open hover menus or tooltips. Then use browser_read_page(mode='snapshot') to see what appeared.",
         inputSchema: Schema.object([
             "tab": BrowserTools.tabParam,
-            "selector": Schema.string("CSS selector of the element to hover."),
-            "x": Schema.int("Viewport X (CSS px) when no selector.", defaultValue: 0, min: 0, max: 100_000),
-            "y": Schema.int("Viewport Y (CSS px) when no selector.", defaultValue: 0, min: 0, max: 100_000),
+            "ref": BrowserRefs.refParam,
+            "selector": Schema.string("CSS selector of the element to hover (fallback when no ref)."),
+            "x": Schema.int("Viewport X (CSS px) when no ref/selector.", defaultValue: 0, min: 0, max: 100_000),
+            "y": Schema.int("Viewport Y (CSS px) when no ref/selector.", defaultValue: 0, min: 0, max: 100_000),
+            "return_diff": BrowserActions.returnDiffParam,
             "frame": Frames.frameParam,
             "confirm_user_tab": BrowserActions.confirmParam,
         ], required: ["tab"]),
         handler: { args in
             let tab = try BrowserTools.resolve(try args.requiredString("tab"))
             try BrowserActions.guardOwned(tab, args)
+            let returnDiff = try args.bool("return_diff", default: true)
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
             try BrowserActions.requireVisible(ctx.pageSession, tab)
             let (p, element) = try BrowserActions.point(ctx, args, scroll: true)
             try BrowserActions.mouse(ctx.pageSession, "mouseMoved", x: p.x, y: p.y)
-            Poll.sleep(ms: 150)
-            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "x": .int(Int(p.x)), "y": .int(Int(p.y)), "frame": ctx.json]
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "x": .int(Int(p.x)), "y": .int(Int(p.y))]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
             if let element { out["element"] = element }
+            if returnDiff {
+                SnapshotDiff.attachActionDiff(to: &out, tabId: tab.id, ctx: ctx)
+            } else {
+                Poll.sleep(ms: 150)
+            }
             return .object(out)
         }
     )
@@ -332,16 +377,18 @@ enum BrowserExplore {
 
     static let drag = ToolDefinition(
         name: "browser_drag",
-        description: "Drag from one element/point to another with real CDP mouse events. Handles both HTML5 drag-and-drop "
-            + "(draggable=true, kanban boards, file-drop zones) and pointer-based dragging (sliders, sortable lists, canvas).",
+        description: "Drag from one element/point to another (short refs, CSS selectors, or coordinates) with real CDP mouse events. "
+            + "Handles both HTML5 drag-and-drop and pointer-based dragging (sliders, sortable lists, canvas).",
         inputSchema: Schema.object([
             "tab": BrowserTools.tabParam,
-            "from_selector": Schema.string("Element to start dragging."),
-            "from_x": Schema.int("Start viewport X when no from_selector.", defaultValue: 0, min: 0, max: 100_000),
-            "from_y": Schema.int("Start viewport Y when no from_selector.", defaultValue: 0, min: 0, max: 100_000),
-            "to_selector": Schema.string("Element to drop onto."),
-            "to_x": Schema.int("End viewport X when no to_selector.", defaultValue: 0, min: 0, max: 100_000),
-            "to_y": Schema.int("End viewport Y when no to_selector.", defaultValue: 0, min: 0, max: 100_000),
+            "from_ref": Schema.string("Short element ref to start dragging (preferred over from_selector)."),
+            "from_selector": Schema.string("Element to start dragging (fallback when no from_ref)."),
+            "from_x": Schema.int("Start viewport X when no from_ref/from_selector.", defaultValue: 0, min: 0, max: 100_000),
+            "from_y": Schema.int("Start viewport Y when no from_ref/from_selector.", defaultValue: 0, min: 0, max: 100_000),
+            "to_ref": Schema.string("Short element ref to drop onto (preferred over to_selector)."),
+            "to_selector": Schema.string("Element to drop onto (fallback when no to_ref)."),
+            "to_x": Schema.int("End viewport X when no to_ref/to_selector.", defaultValue: 0, min: 0, max: 100_000),
+            "to_y": Schema.int("End viewport Y when no to_ref/to_selector.", defaultValue: 0, min: 0, max: 100_000),
             "steps": Schema.int("Intermediate mouse moves.", defaultValue: 12, min: 1, max: 100),
             "frame": Frames.frameParam,
             "confirm_user_tab": BrowserActions.confirmParam,
@@ -353,8 +400,8 @@ enum BrowserExplore {
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
             let sid = ctx.pageSession
             try BrowserActions.requireVisible(sid, tab)
-            let (from, fromEl) = try BrowserActions.point(ctx, args, scroll: true, selectorKey: "from_selector", xKey: "from_x", yKey: "from_y")
-            let (to, toEl) = try BrowserActions.point(ctx, args, scroll: false, selectorKey: "to_selector", xKey: "to_x", yKey: "to_y")
+            let (from, fromEl) = try BrowserActions.point(ctx, args, scroll: true, refKey: "from_ref", selectorKey: "from_selector", xKey: "from_x", yKey: "from_y")
+            let (to, toEl) = try BrowserActions.point(ctx, args, scroll: false, refKey: "to_ref", selectorKey: "to_selector", xKey: "to_x", yKey: "to_y")
 
             _ = try CDPClient.shared.send("Input.setInterceptDrags", ["enabled": true], session: sid)
             defer { _ = try? CDPClient.shared.send("Input.setInterceptDrags", ["enabled": false], session: sid) }
@@ -388,8 +435,8 @@ enum BrowserExplore {
             }
             Poll.sleep(ms: 100)
             var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "mode": .string(mode),
-                                            "from": [.int(Int(from.x)), .int(Int(from.y))], "to": [.int(Int(to.x)), .int(Int(to.y))],
-                                            "frame": ctx.json]
+                                            "from": [.int(Int(from.x)), .int(Int(from.y))], "to": [.int(Int(to.x)), .int(Int(to.y))]]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
             if let fromEl { out["from_element"] = fromEl }
             if let toEl { out["to_element"] = toEl }
             return .object(out)

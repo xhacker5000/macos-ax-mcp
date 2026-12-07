@@ -6,10 +6,12 @@ import Foundation
 /// (browser_open_tab). Acting on a tab the user opened requires confirm_user_tab=true, which the agent
 /// may only pass after the user explicitly agreed.
 enum BrowserActions {
-    static var definitions: [ToolDefinition] { [openTab, closeTab, navigate, click, type, key, screenshot, network] + BrowserExplore.definitions }
+    static var definitions: [ToolDefinition] { [openTab, closeTab, navigate, click, type, key, screenshot, network, BrowserBatchTool.definition] + BrowserExplore.definitions }
 
     static let confirmParam = Schema.bool("Required to act on a tab the USER opened (not one from browser_open_tab). "
         + "Only pass true after the user explicitly agreed to changes in that tab.", defaultValue: false)
+
+    static let returnDiffParam = Schema.bool("Wait briefly for DOM settle and attach a compact incremental diff (or full snapshot on navigation).", defaultValue: true)
 
     static func guardOwned(_ tab: BrowserTools.Tab, _ args: Args) throws {
         if CDPClient.shared.isOwned(tab.id) { return }
@@ -129,15 +131,18 @@ enum BrowserActions {
 
     static let locateJS = #"""
     (() => {
-      const sel = __SEL__, doScroll = __SCROLL__;
-      const find = (root) => {
-        const hit = root.querySelector(sel);
-        if (hit) return hit;
-        for (const h of root.querySelectorAll('*')) if (h.shadowRoot) { const x = find(h.shadowRoot); if (x) return x; }
-        return null;
-      };
-      const el = find(document);
-      if (!el) return { found: false };
+      const ref = __REF__, sel = __SEL__, doScroll = __SCROLL__;
+      __RESOLVE_REF_HELPER__
+      __FIND_SEL_HELPER__
+      let el = null;
+      if (ref) {
+        const res = resolveRef(ref);
+        if (res.status !== 'ok') return { found: false, reason: res.status };
+        el = res.el;
+      } else {
+        el = findSelector(document, sel);
+      }
+      if (!el) return { found: false, reason: 'missing' };
       if (doScroll) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       const r = el.getBoundingClientRect();
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -164,29 +169,39 @@ enum BrowserActions {
         _ = try CDPClient.shared.send("Input.dispatchMouseEvent", .object(p), session: sid, timeout: 4)
     }
 
-    /// Resolves a selector (in the given frame) or raw x/y to a point in PAGE viewport coordinates.
+    /// Resolves a ref, CSS selector (in the given frame), or raw x/y to a point in PAGE viewport coordinates.
     static func point(_ ctx: FrameContext, _ args: Args, scroll: Bool, force: Bool = true,
-                      selectorKey: String = "selector", xKey: String = "x", yKey: String = "y") throws -> (CGPoint, JSONValue?) {
-        if let selector = try args.string(selectorKey) {
-            let js = locateJS.replacingOccurrences(of: "__SEL__", with: JSONValue.string(selector).compactString())
+                      refKey: String = "ref", selectorKey: String = "selector", xKey: String = "x", yKey: String = "y") throws -> (CGPoint, JSONValue?) {
+        let ref = try args.string(refKey)
+        let selector = try args.string(selectorKey)
+        if ref != nil || selector != nil {
+            let label = ref ?? selector ?? ""
+            let js = locateJS
+                .replacingOccurrences(of: "__REF__", with: ref.map { JSONValue.string($0).compactString() } ?? "null")
+                .replacingOccurrences(of: "__SEL__", with: selector.map { JSONValue.string($0).compactString() } ?? "null")
                 .replacingOccurrences(of: "__SCROLL__", with: scroll ? "true" : "false")
+                .replacingOccurrences(of: "__RESOLVE_REF_HELPER__", with: BrowserRefs.resolveHelperJS)
+                .replacingOccurrences(of: "__FIND_SEL_HELPER__", with: BrowserRefs.findSelectorHelperJS)
             let loc = try ctx.eval(js)
             guard loc["found"]?.boolValue == true, let lx = CDPClient.number(loc["x"]), let ly = CDPClient.number(loc["y"]) else {
-                throw ToolError(code: ErrorCode.elementNotFound, detail: "No element matches '\(selector)'")
+                if let ref {
+                    throw BrowserRefs.refError(ref: ref, reason: loc["reason"]?.stringValue)
+                }
+                throw ToolError(code: ErrorCode.elementNotFound, detail: "No element matches '\(label)'")
             }
             if (CDPClient.number(loc["w"]) ?? 0) < 1 || (CDPClient.number(loc["h"]) ?? 0) < 1 {
-                throw ToolError(code: ErrorCode.elementNotVisible, detail: "'\(selector)' has no visible box (display:none / zero size). For file inputs use browser_upload_file.")
+                throw ToolError(code: ErrorCode.elementNotVisible, detail: "'\(label)' has no visible box (display:none / zero size). For file inputs use browser_upload_file.")
             }
             if loc["in_viewport"]?.boolValue == false {
-                throw ToolError(code: ErrorCode.elementNotVisible, detail: "'\(selector)' is outside the viewport; scroll it into view first (browser_scroll direction=into_view).")
+                throw ToolError(code: ErrorCode.elementNotVisible, detail: "'\(label)' is outside the viewport; scroll it into view first (browser_scroll direction=into_view).")
             }
             if loc["covered"]?.boolValue == true && !force {
-                throw ToolError(code: ErrorCode.elementNotVisible, detail: "'\(selector)' is covered by \(loc["covered_by"]?.stringValue ?? "another element"); pass force=true to click anyway.")
+                throw ToolError(code: ErrorCode.elementNotVisible, detail: "'\(label)' is covered by \(loc["covered_by"]?.stringValue ?? "another element"); pass force=true to click anyway.")
             }
-            return (try ctx.toPage(CGPoint(x: lx, y: ly)), loc)
+            return (try ctx.toPage(CGPoint(x: lx, y: ly)), BrowserRefs.compactElement(loc, ref: ref))
         }
         guard args.raw[xKey] != nil, args.raw[yKey] != nil else {
-            throw ToolError.invalid("Pass '\(selectorKey)' or both '\(xKey)' and '\(yKey)'")
+            throw ToolError.invalid("Pass '\(refKey)', '\(selectorKey)', or both '\(xKey)' and '\(yKey)'")
         }
         let p = CGPoint(x: Double(try args.int(xKey, default: 0, range: 0...100_000)), y: Double(try args.int(yKey, default: 0, range: 0...100_000)))
         return (ctx.frameId == nil ? p : try ctx.toPage(p), nil)
@@ -194,15 +209,17 @@ enum BrowserActions {
 
     static let click = ToolDefinition(
         name: "browser_click",
-        description: "Click an element (CSS selector, shadow DOM searched, iframe via 'frame') or viewport coordinates with trusted "
-            + "CDP mouse events (counts as a real user gesture, e.g. opens file choosers). Scrolls into view and reports if covered.",
+        description: "Click an element (short ref from browser_read_page, CSS selector, or viewport coordinates) with trusted "
+            + "CDP mouse events (counts as a real user gesture). Scrolls into view and reports if covered.",
         inputSchema: Schema.object([
             "tab": BrowserTools.tabParam,
-            "selector": Schema.string("CSS selector of the element to click."),
-            "x": Schema.int("Viewport X (CSS px) when no selector.", defaultValue: 0, min: 0, max: 100_000),
-            "y": Schema.int("Viewport Y (CSS px) when no selector.", defaultValue: 0, min: 0, max: 100_000),
+            "ref": BrowserRefs.refParam,
+            "selector": Schema.string("CSS selector of the element to click (fallback when no ref)."),
+            "x": Schema.int("Viewport X (CSS px) when no ref/selector.", defaultValue: 0, min: 0, max: 100_000),
+            "y": Schema.int("Viewport Y (CSS px) when no ref/selector.", defaultValue: 0, min: 0, max: 100_000),
             "double": Schema.bool("Double-click.", defaultValue: false),
             "force": Schema.bool("Click even if another element covers the target.", defaultValue: false),
+            "return_diff": returnDiffParam,
             "frame": Frames.frameParam,
             "confirm_user_tab": confirmParam,
         ], required: ["tab"]),
@@ -211,6 +228,7 @@ enum BrowserActions {
             try guardOwned(tab, args)
             let double = try args.bool("double", default: false)
             let force = try args.bool("force", default: false)
+            let returnDiff = try args.bool("return_diff", default: true)
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
             let sid = ctx.pageSession
             try requireVisible(sid, tab)
@@ -220,10 +238,19 @@ enum BrowserActions {
                 try mouse(sid, "mousePressed", x: p.x, y: p.y, clickCount: n)
                 try mouse(sid, "mouseReleased", x: p.x, y: p.y, clickCount: n)
             }
-            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "x": .int(Int(p.x)), "y": .int(Int(p.y)), "frame": ctx.json]
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "x": .int(Int(p.x)), "y": .int(Int(p.y))]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
             if let element { out["element"] = element }
-            Poll.sleep(ms: 100)
-            out["page"] = pageInfo(sid)
+            if returnDiff {
+                SnapshotDiff.attachActionDiff(to: &out, tabId: tab.id, ctx: ctx)
+            } else {
+                Poll.sleep(ms: 100)
+            }
+            let info = pageInfo(sid)
+            let newURL = info["url"]?.stringValue ?? ""
+            let newTitle = info["title"]?.stringValue ?? ""
+            if newURL != tab.url && !newURL.isEmpty { out["url"] = .string(BrowserRefs.compactURL(newURL)) }
+            if newTitle != tab.title && !newTitle.isEmpty { out["title"] = .string(newTitle) }
             return .object(out)
         }
     )
@@ -291,11 +318,20 @@ enum BrowserActions {
 
     static let focusJS = #"""
     (() => {
-      const sel = __SEL__, clear = __CLEAR__;
-      const find = (root) => { const h = root.querySelector(sel); if (h) return h;
-        for (const x of root.querySelectorAll('*')) if (x.shadowRoot) { const y = find(x.shadowRoot); if (y) return y; } return null; };
-      const el = sel ? find(document) : document.activeElement;
-      if (!el) return { found: false };
+      const ref = __REF__, sel = __SEL__, clear = __CLEAR__;
+      __RESOLVE_REF_HELPER__
+      __FIND_SEL_HELPER__
+      let el = null;
+      if (ref) {
+        const res = resolveRef(ref);
+        if (res.status !== 'ok') return { found: false, reason: res.status };
+        el = res.el;
+      } else if (sel) {
+        el = findSelector(document, sel);
+      } else {
+        el = document.activeElement;
+      }
+      if (!el) return { found: false, reason: 'missing' };
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
       el.focus();
       if (clear) {
@@ -308,14 +344,16 @@ enum BrowserActions {
 
     static let type = ToolDefinition(
         name: "browser_type",
-        description: "Type text into an element (or the focused element) via Input.insertText: IME-safe, any language, "
-            + "fires input events like real typing. Optionally clears first and presses Enter after.",
+        description: "Type text into an element (short ref, CSS selector, or currently focused element) via Input.insertText: "
+            + "IME-safe, any language, fires input events like real typing. Optionally clears first and presses Enter after.",
         inputSchema: Schema.object([
             "tab": BrowserTools.tabParam,
             "text": Schema.string("Text to insert."),
-            "selector": Schema.string("CSS selector to focus first (default: currently focused element)."),
+            "ref": BrowserRefs.refParam,
+            "selector": Schema.string("CSS selector to focus first (fallback when no ref; default: currently focused element)."),
             "clear": Schema.bool("Replace existing content.", defaultValue: false),
             "press_enter": Schema.bool("Press Enter after typing.", defaultValue: false),
+            "return_diff": returnDiffParam,
             "frame": Frames.frameParam,
             "confirm_user_tab": confirmParam,
         ], required: ["tab", "text"]),
@@ -323,24 +361,41 @@ enum BrowserActions {
             let tab = try BrowserTools.resolve(try args.requiredString("tab"))
             try guardOwned(tab, args)
             guard let text = try args.string("text") else { throw ToolError.invalid("'text' is required") }
+            let ref = try args.string("ref")
             let selector = try args.string("selector")
             let clear = try args.bool("clear", default: false)
             let enter = try args.bool("press_enter", default: false)
+            let returnDiff = try args.bool("return_diff", default: true)
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
             let sid = ctx.pageSession
             if enter || (clear && text.isEmpty) { try requireVisible(sid, tab) }
-            let js = focusJS.replacingOccurrences(of: "__SEL__", with: selector.map { JSONValue.string($0).compactString() } ?? "null")
+            let js = focusJS
+                .replacingOccurrences(of: "__REF__", with: ref.map { JSONValue.string($0).compactString() } ?? "null")
+                .replacingOccurrences(of: "__SEL__", with: selector.map { JSONValue.string($0).compactString() } ?? "null")
                 .replacingOccurrences(of: "__CLEAR__", with: clear ? "true" : "false")
+                .replacingOccurrences(of: "__RESOLVE_REF_HELPER__", with: BrowserRefs.resolveHelperJS)
+                .replacingOccurrences(of: "__FIND_SEL_HELPER__", with: BrowserRefs.findSelectorHelperJS)
             let f = try ctx.eval(js)
             guard f["found"]?.boolValue == true else {
+                if let ref {
+                    throw BrowserRefs.refError(ref: ref, reason: f["reason"]?.stringValue)
+                }
                 throw ToolError(code: ErrorCode.elementNotFound, detail: selector.map { "No element matches '\($0)'" } ?? "No focused element")
             }
             if clear && text.isEmpty { try pressKey(sid, "Backspace") }
             if !text.isEmpty { _ = try CDPClient.shared.send("Input.insertText", ["text": .string(text)], session: sid) }
             if enter { try pressKey(sid, "Enter") }
             let value = try? ctx.eval("(() => { const e = document.activeElement; return e ? (e.isContentEditable ? e.innerText : (e.value ?? null)) : null })()")
-            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "element": f, "frame": ctx.json]
-            if let v = value?.stringValue { out["value_after"] = .string(String(v.prefix(500))) }
+            var elemObj: [String: JSONValue] = [:]
+            if let ref { elemObj["ref"] = .string(ref) }
+            if let tag = f["tag"]?.stringValue { elemObj["tag"] = .string(tag) }
+            if f["focused"]?.boolValue == false { elemObj["focused"] = false }
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "element": .object(elemObj)]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
+            if let v = value?.stringValue { out["value_after"] = .string(String(v.prefix(200))) }
+            if returnDiff {
+                SnapshotDiff.attachActionDiff(to: &out, tabId: tab.id, ctx: ctx)
+            }
             return .object(out)
         }
     )
@@ -352,16 +407,23 @@ enum BrowserActions {
         inputSchema: Schema.object([
             "tab": BrowserTools.tabParam,
             "keys": Schema.string("Key presses, space separated."),
+            "return_diff": returnDiffParam,
             "confirm_user_tab": confirmParam,
         ], required: ["tab", "keys"]),
         handler: { args in
             let tab = try BrowserTools.resolve(try args.requiredString("tab"))
             try guardOwned(tab, args)
             let keys = try args.requiredString("keys").split(separator: " ").map(String.init)
-            let sid = try CDPClient.shared.session(for: tab.id)
+            let returnDiff = try args.bool("return_diff", default: true)
+            let ctx = try Frames.context(tab: tab, frame: nil)
+            let sid = ctx.pageSession
             try requireVisible(sid, tab)
             for k in keys { try pressKey(sid, k); Poll.sleep(ms: 20) }
-            return ["ok": true, "tab_id": .string(tab.id), "pressed": .array(keys.map { .string($0) })]
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "pressed": .array(keys.map { .string($0) })]
+            if returnDiff {
+                SnapshotDiff.attachActionDiff(to: &out, tabId: tab.id, ctx: ctx)
+            }
+            return .object(out)
         }
     )
 
@@ -420,26 +482,54 @@ enum BrowserActions {
 
     static let network = ToolDefinition(
         name: "browser_network",
-        description: "Network requests of a tab (URL, method, type, status, size, duration, failure). Recording starts on the "
-            + "first call; pass reload=true to capture a full page load. Pass body_for_request_id to fetch one response body.",
+        description: "Network requests of a tab (URL, method, type, status, size, duration, failure). Defaults to XHR/Fetch/Document "
+            + "only (pass include_static=true or resource_types for assets). Pass body_for_request_id with optional 'extract' "
+            + "(e.g. 'data.cars[0:10].{name,price}' or a JS transform 'd => ...') to retrieve compact structured JSON directly.",
         inputSchema: Schema.object([
             "tab": BrowserTools.tabParam,
             "after_seq": Schema.int("Only requests with seq greater than this.", defaultValue: 0, min: 0, max: Int(Int32.max)),
             "url_contains": Schema.string("Filter by URL substring."),
+            "resource_types": Schema.string("Comma-separated resource types, e.g. 'XHR,Fetch'. Default: XHR,Fetch,Document unless include_static=true."),
+            "include_static": Schema.bool("Include Image/Stylesheet/Script/Font/Media assets (false = XHR/Fetch/Document only).", defaultValue: false),
             "failed_only": Schema.bool("Only failed requests or HTTP status >= 400.", defaultValue: false),
             "reload": Schema.bool("Reload the tab after enabling recording (needs an owned tab or confirm_user_tab).", defaultValue: false),
             "body_for_request_id": Schema.string("Return the response body of this request id."),
-            "max_entries": Schema.int("Return at most this many (newest).", defaultValue: 200, min: 1, max: 2000),
+            "extract": Schema.string("For body_for_request_id: JSON path/projection (e.g. 'data.cars[0:10].{name,price,supplier}') or JS transform ('d => ...') to trim large JSON."),
+            "max_chars": Schema.int("Truncate response body output for body_for_request_id.", defaultValue: 30_000, min: 500, max: 500_000),
+            "max_entries": Schema.int("Return at most this many (newest).", defaultValue: 30, min: 1, max: 2000),
             "confirm_user_tab": confirmParam,
         ], required: ["tab"]),
         handler: { args in
             let tab = try BrowserTools.resolve(try args.requiredString("tab"))
             let sid = try CDPClient.shared.session(for: tab.id)
             if let rid = try args.string("body_for_request_id") {
+                let maxChars = try args.int("max_chars", default: 30_000, range: 500...500_000)
+                let extractExpr = try args.string("extract")
                 let b = try CDPClient.shared.send("Network.getResponseBody", ["requestId": .string(rid)], session: sid)
                 let encoded = b["base64Encoded"]?.boolValue ?? false
                 let body = b["body"]?.stringValue ?? ""
-                let (t, cut) = BrowserTools.truncate(body, 200_000)
+
+                if let expr = extractExpr, !expr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    guard !encoded else {
+                        throw ToolError.invalid("Cannot apply 'extract' to a base64-encoded binary response")
+                    }
+                    let extracted: JSONValue
+                    if JSONExtractor.isJSExpression(expr) {
+                        let js = "(() => { const __raw = JSON.parse(\(JSONValue.string(body).compactString())); const __fn = (\(expr)); return __fn(__raw); })()"
+                        extracted = try CDPClient.shared.evaluate(session: sid, expression: js, timeout: 10)
+                    } else {
+                        extracted = try JSONExtractor.extract(from: body, expression: expr)
+                    }
+                    let serialized = extracted.compactString()
+                    let (t, cut) = BrowserTools.truncate(serialized, maxChars)
+                    var out: [String: JSONValue] = [
+                        "ok": true, "request_id": .string(rid), "extracted": cut ? .string(t) : extracted,
+                        "original_chars": .int(body.count), "extracted_chars": .int(serialized.count), "truncated": .bool(cut),
+                    ]
+                    return .object(out)
+                }
+
+                let (t, cut) = BrowserTools.truncate(body, maxChars)
                 return ["ok": true, "request_id": .string(rid), "base64_encoded": .bool(encoded), "body": .string(t),
                         "total_chars": .int(body.count), "truncated": .bool(cut)]
             }
@@ -452,15 +542,17 @@ enum BrowserActions {
                 Poll.sleep(ms: 300)
             }
             let after = try args.int("after_seq", default: 0, range: 0...Int(Int32.max))
-            let maxEntries = try args.int("max_entries", default: 200, range: 1...2000)
-            let filter = try args.string("url_contains")?.lowercased()
+            let maxEntries = try args.int("max_entries", default: 30, range: 1...2000)
+            let filter = try args.string("url_contains")
+            let resourceTypes = try args.string("resource_types")
+            let includeStatic = try args.bool("include_static", default: false)
             let failedOnly = try args.bool("failed_only", default: false)
-            var entries = CDPClient.shared.networkEntries(session: sid, afterSeq: after)
-            if let filter { entries = entries.filter { $0.url.lowercased().contains(filter) } }
-            if failedOnly { entries = entries.filter { $0.failure != nil || ($0.status ?? 0) >= 400 } }
+            let rawEntries = CDPClient.shared.networkEntries(session: sid, afterSeq: after)
+            var entries = NetworkFilter.filter(entries: rawEntries, urlContains: filter, failedOnly: failedOnly,
+                                               resourceTypes: resourceTypes, includeStatic: includeStatic)
             let total = entries.count
             if entries.count > maxEntries { entries = Array(entries.suffix(maxEntries)) }
-            var out: [String: JSONValue] = ["ok": true, "tab": BrowserTools.tabJSON(tab), "count": .int(entries.count),
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "count": .int(entries.count),
                                             "total_matching": .int(total), "last_seq": .int(entries.last?.seq ?? after),
                                             "entries": .array(entries.map(\.json))]
             if started { out["note"] = "Recording started now; earlier requests are not available. Use reload=true to capture a page load." }

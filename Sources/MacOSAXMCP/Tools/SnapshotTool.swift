@@ -185,7 +185,7 @@ enum SnapshotTool {
         name: "os_ax_snapshot",
         description: "Compact, pruned Accessibility tree of an app's dialog / front window / all windows. Returns ephemeral "
             + "element ids (el_N) for os_ax_interact; ids are invalidated by the next snapshot. Browser web content is "
-            + "skipped by default (use the browser extension for DOM).",
+            + "skipped by default (use browser_read_page for DOM).",
         inputSchema: Schema.object([
             "app_name": Schema.string("App name or bundle ID."),
             "scope": Schema.string("Which part of the app to capture.", enumValues: ["dialog", "front_window", "all_windows"], defaultValue: "front_window"),
