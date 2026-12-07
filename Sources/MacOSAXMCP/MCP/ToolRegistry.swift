@@ -153,7 +153,15 @@ final class ToolRegistry {
         }
         let ms = Int(Date().timeIntervalSince(start) * 1000)
         let code = outcome.0["error_code"]?.stringValue ?? "ok"
-        Log.info("tools/call \(name) -> \(code) in \(ms)ms")
+        let serialized = outcome.0.compactString()
+        let bytes = serialized.utf8.count
+        let estTok = max(1, (serialized.count + 2) / 3)
+        var tags: [String] = []
+        if let mode = outcome.0["mode"]?.stringValue { tags.append(mode) }
+        if let steps = outcome.0["completed_steps"]?.intValue { tags.append("steps=\(steps)") }
+        if let diffKind = outcome.0["diff_kind"]?.stringValue { tags.append(diffKind) }
+        let tagSuffix = tags.isEmpty ? "" : " [\(tags.joined(separator: "/"))]"
+        Log.info("tools/call \(name) -> \(code) in \(ms)ms out=\(bytes)B (~\(estTok)tok)\(tagSuffix)")
         return outcome
     }
 }
