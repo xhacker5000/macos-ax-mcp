@@ -110,6 +110,35 @@ enum SnapshotDiff {
         return ref.dropFirst().allSatisfy(\.isNumber) && ref.count >= 2 ? ref : nil
     }
 
+    /// Normalizes ephemeral `[eN]` ref numbers to `[e]` so ref renumbering after an insertion
+    /// does not falsely look like a full-page rewrite.
+    static func stripRefs(_ line: String) -> String {
+        guard line.contains("[e") else { return line }
+        var out = ""
+        out.reserveCapacity(line.count)
+        var i = line.startIndex
+        while i < line.endIndex {
+            if line[i] == "[" {
+                let next = line.index(after: i)
+                if next < line.endIndex && line[next] == "e" {
+                    var j = line.index(after: next)
+                    let digitStart = j
+                    while j < line.endIndex && line[j].isNumber {
+                        j = line.index(after: j)
+                    }
+                    if j > digitStart && j < line.endIndex && line[j] == "]" {
+                        out.append("[e]")
+                        i = line.index(after: j)
+                        continue
+                    }
+                }
+            }
+            out.append(line[i])
+            i = line.index(after: i)
+        }
+        return out
+    }
+
     static func computeDiff(previous: SnapshotRecord?, current: SnapshotRecord) -> DiffResult {
         let fullText = current.lines.joined(separator: "\n")
         guard let previous else {
@@ -118,7 +147,9 @@ enum SnapshotDiff {
         if urlSubstantiallyChanged(previous.url, current.url) {
             return DiffResult(kind: .full, text: fullText, addedCount: current.lines.count, removedCount: previous.lines.count, changedCount: 0)
         }
-        if previous.lines == current.lines && previous.title == current.title {
+        let prevNorm = previous.lines.map(stripRefs)
+        let currNorm = current.lines.map(stripRefs)
+        if prevNorm == currNorm && previous.title == current.title {
             return DiffResult(kind: .unchanged, text: "(unchanged)", addedCount: 0, removedCount: 0, changedCount: 0)
         }
 
@@ -130,7 +161,7 @@ enum SnapshotDiff {
         var removed: [String] = []
 
         if prev.count * curr.count <= 250_000 {
-            let ops = lcsDiff(prev, curr)
+            let ops = lcsDiff(prev, curr, prevNorm: prevNorm, currNorm: currNorm)
             var i = 0
             while i < ops.count {
                 switch ops[i] {
@@ -149,10 +180,10 @@ enum SnapshotDiff {
             }
         } else {
             // Linear fallback for very large snapshots
-            let prevSet = Set(prev)
-            let currSet = Set(curr)
-            let delBlock = prev.filter { !currSet.contains($0) }
-            let insBlock = curr.filter { !prevSet.contains($0) }
+            let prevSet = Set(prevNorm)
+            let currSet = Set(currNorm)
+            let delBlock = zip(prev, prevNorm).compactMap { currSet.contains($0.1) ? nil : $0.0 }
+            let insBlock = zip(curr, currNorm).compactMap { prevSet.contains($0.1) ? nil : $0.0 }
             pairBlock(deleted: delBlock, inserted: insBlock, changed: &changed, removed: &removed, added: &added)
         }
 
@@ -196,14 +227,14 @@ enum SnapshotDiff {
         case insert(String)
     }
 
-    private static func lcsDiff(_ a: [String], _ b: [String]) -> [EditOp] {
+    private static func lcsDiff(_ a: [String], _ b: [String], prevNorm: [String], currNorm: [String]) -> [EditOp] {
         let n = a.count
         let m = b.count
         var dp = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
         if n > 0 && m > 0 {
             for i in stride(from: n - 1, through: 0, by: -1) {
                 for j in stride(from: m - 1, through: 0, by: -1) {
-                    if a[i] == b[j] {
+                    if prevNorm[i] == currNorm[j] {
                         dp[i][j] = dp[i + 1][j + 1] + 1
                     } else {
                         dp[i][j] = max(dp[i + 1][j], dp[i][j + 1])
@@ -215,8 +246,8 @@ enum SnapshotDiff {
         ops.reserveCapacity(n + m)
         var i = 0, j = 0
         while i < n && j < m {
-            if a[i] == b[j] {
-                ops.append(.equal(a[i]))
+            if prevNorm[i] == currNorm[j] {
+                ops.append(.equal(b[j]))
                 i += 1; j += 1
             } else if dp[i + 1][j] >= dp[i][j + 1] {
                 ops.append(.delete(a[i]))

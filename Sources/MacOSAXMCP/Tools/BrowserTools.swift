@@ -86,28 +86,72 @@ enum BrowserTools {
 
     // MARK: browser_list_tabs
 
+    static func compactTabURL(_ raw: String, maxLen: Int = 100) -> String {
+        guard !raw.isEmpty else { return raw }
+        if raw.count <= maxLen { return raw }
+        if var comps = URLComponents(string: raw), (comps.query != nil || comps.fragment != nil) {
+            comps.query = nil
+            comps.fragment = nil
+            if let stripped = comps.string {
+                let s = stripped + "?…"
+                return s.count > maxLen ? String(s.prefix(maxLen - 1)) + "…" : s
+            }
+        }
+        return String(raw.prefix(maxLen - 1)) + "…"
+    }
+
     static let listTabs = ToolDefinition(
         name: "browser_list_tabs",
-        description: "List the tabs open in the user's running Chrome (all windows and profiles) via the DevTools protocol. "
-            + "Requires chrome://inspect/#remote-debugging to be enabled; Chrome asks the user to approve the first connection.",
+        description: "List tabs open in the user's running Chrome (all windows and profiles) via CDP. "
+            + "Pass query or active_only=true to keep output minimal when many tabs are open. "
+            + "compact=true (default) shortens long titles/URLs and omits window_id.",
         inputSchema: Schema.object([
             "include_internal": Schema.bool("Include chrome://, devtools:// and extension pages.", defaultValue: false),
+            "query": Schema.string("Optional case-insensitive substring filter on tab title or URL."),
+            "active_only": Schema.bool("Return only the active tab in Chrome's front window.", defaultValue: false),
+            "compact": Schema.bool("Shorten long titles/URLs and omit window_id to save tokens.", defaultValue: true),
+            "limit": Schema.int("Max tabs to return.", defaultValue: 50, min: 1, max: 500),
         ]),
         handler: { args in
             let includeInternal = try args.bool("include_internal", default: false)
-            let tabs = try pageTabs(includeInternal: includeInternal)
+            let query = try args.string("query")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let activeOnly = try args.bool("active_only", default: false)
+            let compact = try args.bool("compact", default: true)
+            let limit = try args.int("limit", default: 50, range: 1...500)
+            var tabs = try pageTabs(includeInternal: includeInternal)
             let active = activeTab(in: tabs)?.id
+            if activeOnly {
+                tabs = tabs.filter { $0.id == active }
+            } else if let query, !query.isEmpty {
+                tabs = tabs.filter { $0.title.lowercased().contains(query) || $0.url.lowercased().contains(query) }
+            }
+            let totalMatching = tabs.count
+            if tabs.count > limit {
+                // Keep active tab first if present, then up to limit
+                if let active, let idx = tabs.firstIndex(where: { $0.id == active }), idx >= limit {
+                    var head = Array(tabs.prefix(limit - 1))
+                    head.insert(tabs[idx], at: 0)
+                    tabs = head
+                } else {
+                    tabs = Array(tabs.prefix(limit))
+                }
+            }
             var items: [JSONValue] = []
             for t in tabs {
-                var o: [String: JSONValue] = ["tab_id": .string(t.id), "title": .string(t.title), "url": .string(t.url)]
-                if let w = try? CDPClient.shared.send("Browser.getWindowForTarget", ["targetId": .string(t.id)], timeout: 5),
+                let title = compact && t.title.count > 80 ? String(t.title.prefix(79)) + "…" : t.title
+                let url = compact ? compactTabURL(t.url, maxLen: 100) : t.url
+                var o: [String: JSONValue] = ["tab_id": .string(t.id), "title": .string(title), "url": .string(url)]
+                if !compact,
+                   let w = try? CDPClient.shared.send("Browser.getWindowForTarget", ["targetId": .string(t.id)], timeout: 5),
                    let wid = w["windowId"]?.intValue {
                     o["window_id"] = .int(wid)
                 }
                 if t.id == active { o["is_active_in_front_window"] = true }
                 items.append(.object(o))
             }
-            return ["ok": true, "count": .int(items.count), "tabs": .array(items)]
+            var out: [String: JSONValue] = ["ok": true, "count": .int(items.count), "tabs": .array(items)]
+            if totalMatching > items.count { out["total_matching"] = .int(totalMatching) }
+            return .object(out)
         }
     )
 
@@ -283,7 +327,9 @@ enum BrowserTools {
             let timeout = try args.int("timeout_ms", default: 15000, range: 100...120000)
             let ctx = try Frames.context(tab: tab, frame: try args.string("frame"))
             let value = try ctx.eval(expression, timeout: Double(timeout) / 1000)
-            return ["ok": true, "tab": tabJSON(tab), "frame": ctx.json, "value": value]
+            var out: [String: JSONValue] = ["ok": true, "tab_id": .string(tab.id), "value": value]
+            if ctx.frameId != nil { out["frame"] = ctx.json }
+            return .object(out)
         }
     )
 

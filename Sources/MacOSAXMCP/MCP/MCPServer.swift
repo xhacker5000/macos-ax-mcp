@@ -7,11 +7,11 @@ enum ServerInfo {
     static let fallbackProtocolVersion = "2025-03-26"
     static let instructions = """
     macOS Accessibility + Chrome CDP automation server.
-    Browser workflow: use browser_read_page(mode="snapshot") first to get a compact semantic outline \
-    with short refs ([e1], [e2]...) and auto-folded paginated lists (use list_offset to page), then \
-    pass ref to browser_click/type/hover/scroll/drag/upload_file (actions auto-return incremental DOM \
-    diff via return_diff=true). Use browser_batch to chain deterministic multi-step sequences in one \
-    call, and browser_network(body_for_request_id, extract=...) to extract structured API JSON directly. \
+    Browser workflow: use tab="active" or browser_list_tabs(query=...) instead of listing all tabs; \
+    call browser_read_page(mode="snapshot") first for a compact semantic outline with short refs ([e1], [e2]...) \
+    and auto-folded paginated lists (use list_offset to page), then pass ref to browser_click/type/hover/scroll/drag/upload_file \
+    (actions auto-return incremental DOM diff via return_diff=true). Prefer browser_batch over repeated sequential click/type/wait/eval \
+    calls to finish multi-step flows in 1 turn, and browser_network(body_for_request_id, extract=...) to extract API JSON directly. \
     Avoid mode="html" or full mode="text" unless needed; narrow reads with query, selector, scope, or diff=true.
     Native macOS UI: use os_handle_file_dialog for open NSOpenPanel file choosers, and os_ax_snapshot + \
     os_ax_interact for native dialogs/sheets/toolbars. Run os_check_health first on ERR_TCC_UNTRUSTED.

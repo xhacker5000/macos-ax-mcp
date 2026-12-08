@@ -183,4 +183,32 @@ final class SnapshotDiffTests: XCTestCase {
         XCTAssertTrue(outcome.isError)
         XCTAssertEqual(outcome.payload["error_code"]?.stringValue, ErrorCode.invalidArgument)
     }
+
+    func testRefRenumberingDoesNotTriggerFullFallback() {
+        let prevLines = (1...10).map { "[e\($0)] btn \"Item \($0)\"" }
+        var currLines = ["[e1] btn \"关闭弹窗\""]
+        currLines.append(contentsOf: (1...10).map { "[e\($0 + 1)] btn \"Item \($0)\"" })
+
+        let prev = SnapshotRecord(url: "https://car.ctrip.com/list", title: "租车", lines: prevLines)
+        let curr = SnapshotRecord(url: "https://car.ctrip.com/list", title: "租车", lines: currLines)
+        let res = SnapshotDiff.computeDiff(previous: prev, current: curr)
+
+        XCTAssertEqual(res.kind, .diff)
+        XCTAssertEqual(res.addedCount, 1)
+        XCTAssertEqual(res.removedCount, 0)
+        XCTAssertEqual(res.changedCount, 0)
+        XCTAssertEqual(res.text, "+ [e1] btn \"关闭弹窗\"")
+    }
+
+    func testCompactTabURLAndListTabsSchema() throws {
+        let longURL = "https://car.ctrip.com/list?city=2&pickup=2026-12-10&return=2026-12-12&utm_source=very_long_tracking_parameter_1234567890"
+        let compact = BrowserTools.compactTabURL(longURL, maxLen: 100)
+        XCTAssertEqual(compact, "https://car.ctrip.com/list?…")
+
+        let props = try toolProps("browser_list_tabs")
+        XCTAssertEqual(props["compact"]?["default"], .bool(true))
+        XCTAssertEqual(props["active_only"]?["default"], .bool(false))
+        XCTAssertEqual(props["limit"]?["default"], .int(50))
+        XCTAssertNotNil(props["query"])
+    }
 }
